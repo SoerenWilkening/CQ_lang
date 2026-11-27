@@ -259,6 +259,7 @@ struct Uncompute::Impl {
     // The returns this rail was placed for: the return instruction, not its block (a later placement at the same return may
     // move the return into a block of its own, placeDeferred's exit split, cq-vbep9).
     SmallPtrSet<const Instruction *, 2> exitsDone;
+    SmallVector<Instruction *, 1> gatesDone; // cq-ien86: the gates this rail's item was placed before (in order: no pointer order)
     SmallVector<RailId, 2> arms;       // U1: non-empty iff this rail is a merge (its handle aliases one arm)
     SmallVector<RailId, 2> mergedInto; // U1: the merges that name this rail as an arm
     unsigned group = kNone;            // U2: the call group this rail is a member of
@@ -2554,6 +2555,76 @@ struct Uncompute::Impl {
       if (c.mode != Mode::Exit)
         internalError("uncompute: local flush of a rail used outside its block", r.handle);
       BasicBlock *Rb = c.point->getParent();
+      // cq-ien86 (CR rule 6: the clean-up follows the old value's last reader): a clean-up whose image (or other operand)
+      // is defined on some paths only runs right after g's last use in that operand's block, where every use of g on
+      // those paths is behind it; the return's item covers the other paths (there it is g's own uncompute).
+      if (r.cleanup && r.cleanup->alts.empty() && r.keepers.empty() && r.condStores.empty())
+        for (RailId x : SmallVector<RailId, 3>(r.cleanup->reads)) {
+          auto *h = dyn_cast<Instruction>(rails[x].handle);
+          BasicBlock *Xb = h ? h->getParent() : nullptr;
+          if (!Xb || !rails[g].cleanup || dominates(Xb, Rb) || !dominates(D, Xb) || onCycle(Xb) || !reaches(Xb, Rb) ||
+              any_of(rails[g].cleanup->reads, [&](RailId y) {
+                auto *hy = dyn_cast<Instruction>(rails[y].handle);
+                return hy && hy->getParent() != Xb && !dominates(hy->getParent(), Xb);
+              }) ||
+              any_of(as, [&](Instruction *a) { return a->getParent() != Xb && reaches(Xb, a->getParent()); }))
+            continue;
+          SmallVector<Instruction *, 8> loc{h};
+          for (Instruction *a : as)
+            if (a->getParent() == Xb)
+              loc.push_back(a);
+          Pos p = afterLatest(Xb, loc, g);
+          if (!p.before || is_contained(rails[g].gatesDone, p.before))
+            continue;
+          rails[g].gatesDone.push_back(p.before);
+          placeAt(g, p, false);
+          if (!resolvable(g) || rails[g].exitsDone.count(c.point))
+            return;
+        }
+      // cq-ien86 (CR rule 5 scheduling invariant): on a path where the first non-diagonal gate on a source of g (or
+      // of a pending rail g's item reads, which must outlive g's item) follows every use of g and every item of a
+      // reader of g there, the item runs right before that gate. The return's item, whose run flag such a gate
+      // clears (placeAt), is left for the other paths, where it would otherwise keep g entangled.
+      if (rails[g].keepers.empty() && rails[g].condStores.empty()) {
+        Instruction *def = rails[g].creator != kNone ? records[rails[g].creator].forward : dyn_cast<Instruction>(rails[g].handle);
+        SmallVector<RailId, 4> src{g};
+        for (unsigned i = 0; i < src.size(); ++i)
+          for (RailId x0 : itemReads(src[i]))
+            for (RailId x : leaves(x0))
+              if (!is_contained(src, x) && resolvable(x) && !done(x, c))
+                src.push_back(x);
+        SmallVector<Instruction *, 4> gates;
+        bool anyWrite = false;
+        for (RailId x : src)
+          for (auto [e, kind] : barriers(x)) {
+            if (kind == Bar::Write)
+              anyWrite = true;
+            else if (def && e->getParent() && after(e, def) && !is_contained(gates, e))
+              gates.push_back(e);
+          }
+        SmallVector<Instruction *, 8> own = anchors(g);
+        llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
+        SmallVector<RailId, 4> rds = readersOf(g);
+        for (Instruction *e : gates) {
+          BasicBlock *Eb = e->getParent();
+          auto past = [&](Instruction *a) { return a == e || after(a, e); };
+          auto readerPast = [&](RailId o) {
+            if (is_contained(rails[o].gatesDone, e))
+              return false; // its item runs before e on these paths
+            SmallVector<Instruction *, 4> ends;
+            itemEndsOf(o, ends);
+            return (pending(o) && !done(o, c)) || any_of(ends, past);
+          };
+          if (anyWrite || is_contained(rails[g].gatesDone, e) || !reaches(Eb, Rb) || onCycle(Eb) || !dominates(D, Eb) ||
+              any_of(gates, [&](Instruction *e2) { return e2 != e && after(e, e2); }) || any_of(own, past) ||
+              any_of(rds, readerPast))
+            continue;
+          rails[g].gatesDone.push_back(e);
+          placeAt(g, {Eb, e}, false);
+          if (!resolvable(g) || rails[g].exitsDone.count(c.point))
+            return;
+        }
+      }
       SmallVector<Instruction *, 12> rel;
       for (Instruction *a : as)
         if (reaches(a->getParent(), Rb))
@@ -2561,7 +2632,7 @@ struct Uncompute::Impl {
       pos = afterLatest(Rb, rel, g);
     }
     if (!pos.before)
-      internalError("uncompute: no insertion point for " + describe(r.handle));
+      internalError("uncompute: no insertion point for " + describe(rails[g].handle));
     placeAt(g, pos, local, !local && armLocal.count(g));
   }
 
@@ -2640,6 +2711,12 @@ struct Uncompute::Impl {
     for (Instruction *st : r.condStores)
       if (beforePos(st))
         evs.push_back({st, false});
+    bool early = false;   // cq-ien86: an item placed before a gate on these paths already ran there
+    for (Instruction *e : r.gatesDone)
+      if (e != pos.before && beforePos(e)) {
+        evs.push_back({e, false});
+        early = true;
+      }
     SmallVector<RailId, 8> xs{g};
     for (RailId x0 : itemReads(g))
       for (RailId x : leaves(x0))
@@ -2663,6 +2740,13 @@ struct Uncompute::Impl {
           if (!r.condStores.empty() && !gated && r.keepers.empty()) {
             if (local)
               r.role = Role::Kept;
+            else
+              r.exitsDone.insert(pos.bb->getTerminator());
+            return;
+          }
+          if (early && r.keepers.empty()) {
+            if (local)
+              r.released = true;
             else
               r.exitsDone.insert(pos.bb->getTerminator());
             return;

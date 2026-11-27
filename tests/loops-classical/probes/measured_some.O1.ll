@@ -196,6 +196,32 @@ define i32 @m_join2(i32 noundef %0, i32 noundef %1) local_unnamed_addr #0 {
   ret i32 %18
 }
 
+; Function Attrs: nounwind ssp uwtable
+define i32 @m_r8d(i32 noundef %0, double noundef %1, i32 noundef %2) local_unnamed_addr #0 {
+  %4 = tail call i32 @cq_theta_si32(i32 noundef %0, double noundef %1) #2
+  %5 = mul nsw i32 %4, 3
+  %6 = icmp eq i32 %2, 7
+  br i1 %6, label %7, label %10
+
+7:                                                ; preds = %3
+  %8 = add nsw i32 %5, 1
+  %9 = tail call i32 @cq_measure_si32(i32 noundef %8) #3
+  br label %17
+
+10:                                               ; preds = %3
+  %11 = add nsw i32 %5, 3
+  %12 = tail call i32 @cq_theta_si32(i32 noundef %4, double noundef %1) #2
+  %13 = tail call i32 @cq_measure_si32(i32 noundef %11) #3
+  %14 = tail call i32 @cq_measure_si32(i32 noundef %12) #3
+  %15 = mul nsw i32 %14, 7
+  %16 = add nsw i32 %15, %13
+  br label %17
+
+17:                                               ; preds = %10, %7
+  %18 = phi i32 [ %9, %7 ], [ %16, %10 ]
+  ret i32 %18
+}
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #2 = { nomerge nounwind }

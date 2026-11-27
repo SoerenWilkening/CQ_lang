@@ -54,3 +54,14 @@ int m_join2(int c, int d) {
     if (d) r += 100 * cq_measure(y);
     return r;
 }
+/* cq-ien86: m_r8 without the loop. x * 3 is garbage whose last reader lies on some classical paths only; on the
+ * n != 7 path it is cleaned (rule 6, in place) before the second ry on its source x, not left for the return,
+ * where the gate had made it kept entangled (CR rule 5's scheduling invariant). Kept rails at n = 2, 3. */
+int m_r8d(int q0, double th, int n) {
+    int x = q0; cq_theta(&x, th);
+    int y = x * 3 + 1;
+    if (n == 7) return cq_measure(y);
+    int r = y + 2;
+    cq_theta(&x, th);
+    return cq_measure(r) + cq_measure(x) * 7;
+}

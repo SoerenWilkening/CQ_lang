@@ -96,10 +96,12 @@ CARRIED_PROBE = PROBES / "carried_rot.O1.ll"
 CARRIED = ["p38", "p38_cut", "p38_cutx"]
 MEASURED = {"m_r8": [("measured", "i32"), ("kept_entangled", "i32"), ("measured", "i32")],
             "m_r8b": [("measured", "i32"), ("measured", "i32")],
-            "m_r8c": [("measured", "i32"), ("kept_entangled", "i32"), ("measured", "i32")]}
+            "m_r8c": [("measured", "i32"), ("kept_entangled", "i32"), ("measured", "i32")],
+            # cq-ien86: no loop (also in MEASURED_SEC6: no reverse loop to look for); x * 3 is cleaned before the 2nd ry.
+            "m_r8d": [("measured", "i32"), ("measured", "i32")]}
 # cq-zpe8: measured on one arm and again after the join's loop; §6 only (the kept rails depend on the arm; the
 # loop is classical, so no reverse loop).
-MEASURED_SEC6 = ["m_join", "m_join2"]
+MEASURED_SEC6 = ["m_join", "m_join2", "m_r8d"]
 # cq-50qq: m_join2 at c == d == 0 (measured nowhere): x is kept (frozen), y is cleaned under the classical flag. The observable
 # volatile store m_sink = c is a bus store, kept with its tape slot and value rail (rules 5 sentence 3, 24).
 MEASURED_NONE = {"m_join2": [("frozen", "i32"), ("store_kept", "i32"), ("tape_slot", "i32")]}
@@ -319,7 +321,7 @@ def main() -> int:
     if "deferred" in want:
         groups.append((DEFERRED_PROBE, list(DEFERRED)))
     if "measured" in want:
-        groups.append((MEASURED_PROBE, list(MEASURED) + MEASURED_SEC6))
+        groups.append((MEASURED_PROBE, list(dict.fromkeys(list(MEASURED) + MEASURED_SEC6))))
     if "hoisted" in want:
         groups.append((HOISTED_PROBE, HOISTED))
     if "mxread" in want:
