@@ -256,6 +256,9 @@ struct Shared {
   // The original updates lowered as a region's in-place gate, and the quantum phis merging a register with itself:
   // bound to the register's handle, no rule 6 after them.
   llvm::DenseSet<const llvm::Value *> regionGated;
+  // CR rule 17 (M2b): the header phis of rolled loops in an open region that a loop module bound to a register's rail for
+  // every trip; regionInPlace gates their trip update under the trip's flag.
+  llvm::DenseSet<const llvm::Value *> regionLoopPhis;
   // §1.4: a table clone's K formal.
   llvm::Value *tableK = nullptr;
   // Rule 19: the controlled copies a _ctl clone measured: each is the value (a rail), never uncomputed.

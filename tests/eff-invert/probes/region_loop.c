@@ -62,3 +62,17 @@ int rl_cross(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
   cq_invert_end();
   return cq_measure(a) + cq_measure(x);
 }
+/* M2b: a K-loop (quantum exit test) updating a register: y += a_j ? x_j : 0 in place on its rail every trip. */
+int rk_acc(u8 a0, double ta, u8 x0, double tx, u8 k, double p) {
+  u8 a = a0, x = x0;
+  cq_theta(&a, ta);
+  cq_theta(&x, tx);
+  cq_invert_begin();
+  while (x > 0) {
+    a += x;
+    x >>= 1;
+  }
+  if (a == k) cq_phi(p);
+  cq_invert_end();
+  return cq_measure(a);
+}

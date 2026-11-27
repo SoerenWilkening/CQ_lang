@@ -2195,7 +2195,7 @@ bool invertMarker(const Instruction *X, StringRef which) {
 
 // The original instructions a path from I reaches before the innermost region open at I ends (nested regions inside it
 // included).
-SmallPtrSet<const Instruction *, 32> regionAfter(const Instruction &I) {
+SmallPtrSet<const Instruction *, 32> regionAfter(const Instruction &I, DominatorTree &DT) {
   SmallPtrSet<const Instruction *, 32> out;
   SmallVector<std::pair<const Instruction *, int>, 8> work{{I.getNextNode(), 0}};
   std::set<std::pair<const BasicBlock *, int>> seen;
@@ -2209,7 +2209,7 @@ SmallPtrSet<const Instruction *, 32> regionAfter(const Instruction &I) {
       out.insert(X);
       if (X->isTerminator())
         for (const BasicBlock *b : successors(X->getParent()))
-          if (seen.insert({b, d}).second)
+          if (!DT.dominates(b, I.getParent()) && seen.insert({b, d}).second)   // a back edge: the next trip reads the phi
             work.push_back({&b->front(), d});
     }
   }
@@ -2260,7 +2260,8 @@ bool laterUpdate(spine::Shared &sh, Uncompute &Un, const Instruction *U, const V
 
 bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
   Shared &sh = shared(ctx);
-  if (sh.regions.empty() || !ctx.unc().invertOpen() || sh.tripFlag || ctx.loopUnit() || !I.getType()->isIntegerTy())
+  const bool inLoop = sh.tripFlag || ctx.loopUnit();
+  if (sh.regions.empty() || !ctx.unc().invertOpen() || !I.getType()->isIntegerTy())
     return false;
   unsigned opc = I.getOpcode();
   if ((opc != Instruction::Add && opc != Instruction::Xor && opc != Instruction::Sub) ||
@@ -2268,6 +2269,8 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
     return false;
   for (unsigned i = 0; i < (opc == Instruction::Sub ? 1u : 2u); ++i) {
     Value *Y = I.getOperand(i), *O = I.getOperand(1 - i);
+    if (inLoop && !sh.regionLoopPhis.count(Y))
+      continue;   // M2b: in a loop only a carried register its loop module bound to the register's rail
     auto yb = sh.binds.find(Y);
     if (yb == sh.binds.end() || yb->second.size() != 1 || !yb->second.front().handle)
       continue;
@@ -2286,7 +2289,7 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
                 return u.get() == &I || is_contained(aliases, u.get());
               }));
     };
-    SmallPtrSet<const Instruction *, 32> after = regionAfter(I);
+    SmallPtrSet<const Instruction *, 32> after = regionAfter(I, sh.dt(*I.getFunction()));
     bool copy = false, last = true;
     for (const Value *V : aliases)
       for (const User *u : V->users()) {

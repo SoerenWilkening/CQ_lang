@@ -58,7 +58,7 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # Rule 17 M2a: a register updated in a classically bounded loop of a region. rl_cross's operand reads the
            # previous trip's register (no in-place form, forward). rl_carried needs rule 10 through a view in a rolled loop
            # (owed, CR §8): a note, and it FAILS against the full reversal.
-           "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross"],
+           "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc"],   # rk_acc: M2b (K-loop)
            "dup_begin.O1.ll": ["p_dup"],
            "dup_end.O1.ll": ["p_dupend"],
            "invert_arm.O1.ll": ["p_armpair", "p_armbegin", "p_armend", "p_armnest"]}
