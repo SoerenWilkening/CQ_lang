@@ -2620,6 +2620,12 @@ def _meas_seq(o: RunResult) -> List[Dict[str, Any]]:
     return out
 
 
+def _same_meas(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """Two of our measurements at one site reading one value (of the same type)."""
+    return (a.get("fn"), a.get("site"), a.get("w"), a.get("v")) == (b.get("fn"), b.get("site"), b.get("w"), b.get("v")) \
+        and a.get("site") is not None and not b.get("re")
+
+
 def _meas_options(k: str, o: RunResult, r: RunResult, open_end: bool, nan_eq: bool
                   ) -> Tuple[List[Tuple[FrozenSet[int], FrozenSet[int]]], List[str]]:
     """CR rule 2 (bead cq-tnrb): the ways one sample's C measurements embed, in order, into ours,
@@ -2642,6 +2648,11 @@ def _meas_options(k: str, o: RunResult, r: RunResult, open_end: bool, nan_eq: bo
             opts[frozenset(img)] = frozenset(range(last + 1, n)) if open_end else frozenset()
             return
         for i in range(i0, n - (len(mr) - j) + 1):
+            # cq-45dm9: of a run of our measurements at one site reading one value (a trip's measurement every trip, the
+            # circuit measuring on trips the C program did not take, rule 2's unconditional measurement), the C one takes
+            # the earliest it may: the others are the same embedding shifted, and trips align in order
+            if i > i0 and _same_meas(mo[i - 1], mo[i]) and ok[i - 1][j] and not mo[i - 1].get("re"):
+                continue
             if ok[i][j] and (not mo[i].get("re") or mo[i]["of"] in img):
                 emb(j + 1, i + 1, img + (i,))
 

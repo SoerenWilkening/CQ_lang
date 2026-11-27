@@ -2190,5 +2190,20 @@ class KeptRows(unittest.TestCase):
         self.assertEqual([e["h"] for e, _ in kept.leaves(marked) if e.get("result")], [31])
 
 
+class TripMeasurements(unittest.TestCase):
+    """cq-45dm9: a measurement taken every trip on our side (40) against the C program's trips (12), one site, one value:
+    the C measurements take our earliest ones, one embedding, no enumeration of the C(40, 12) shifted ones."""
+
+    def test_in_order(self):
+        from cqcheck import compare as C
+        ours = RunResult(side="ours", sample={}, outputs={}, rotations=[], kept=None, clean=None, violations=[],
+                         measured=[{"h": i, "w": "i8", "v": "0x3", "fn": "f", "site": 5} for i in range(40)])
+        cside = RunResult(side="c", sample={}, outputs={}, rotations=[], kept=None, clean=None, violations=[],
+                          measured=[{"h": None, "w": "i8", "v": "0x3", "cs": "f:4"} for _ in range(12)])
+        opts, why = C._meas_options("k", ours, cside, False, False)
+        self.assertEqual(why, [])
+        self.assertEqual([sorted(m) for m, _ in opts], [list(range(12))])
+
+
 if __name__ == "__main__":
     unittest.main()

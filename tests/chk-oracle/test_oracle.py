@@ -1188,9 +1188,11 @@ double vec_q(double x0, double c, double th) { double x = x0; cq_theta(&x, th);
             self.assertEqual((got.count("measure"), got.count("read")), (gates, reads), (smp, ev))
 
     def test_measure_in_a_loop_body(self):
-        """Owner, cq-2z29a, cq-47f8h: a loop-carried value with a rail incoming is a rail. What is computed from the measured rail alone is a read on the
-        later trips; a quantum condition no measurement fixes keeps it a rail, and each trip's cq_measure a measurement.
-        The carried incoming is collapsed with the measured phi only under rule 2's static test (CR 406-408)."""
+        """Owner, cq-2z29a, cq-47f8h: a loop-carried value with a rail incoming is a rail, in every trip (owner 2026-11-15,
+        cq-amtcn; CR rule 2 "Collapse is static": its quantum source is not measured on the loop's entry path), so each trip's
+        cq_measure of it is a measurement (the pass measures a copy every trip), never a re-read of the earlier trip's outcome;
+        a quantum condition no measurement fixes keeps it a rail too. The carried incoming is collapsed with the measured phi
+        only under rule 2's static test (CR 406-408)."""
         o1 = compile_c("loopbody", """
 int body(unsigned x0, double t) { unsigned v = x0; cq_theta(&v, t); int n = 0; while (v & 1) { n += cq_measure(v); v >>= 1; } return n; }
 int qexit(unsigned x0, unsigned y0, double t) { unsigned x = x0, y = y0; cq_theta(&x, t); cq_theta(&y, t); int n = 0;
@@ -1203,7 +1205,7 @@ unsigned carried(unsigned x0, unsigned w0, double th, unsigned k) { unsigned x =
                   [("body", ["unsigned", "double"]), ("qexit", ["unsigned", "unsigned", "double"]),
                    ("carried", ["unsigned", "unsigned", "double", "unsigned"])])
         S = lambda c, *a: {"call": c, "args": list(a)}
-        for smp, gates, reads in [(S(0, i32(1), HALF), 1, 0), (S(0, i32(3), HALF), 1, 1), (S(0, i32(7), HALF), 1, 2),
+        for smp, gates, reads in [(S(0, i32(1), HALF), 1, 0), (S(0, i32(3), HALF), 2, 0), (S(0, i32(7), HALF), 3, 0),
                                   (S(1, i32(1), i32(0), HALF), 1, 0), (S(1, i32(3), i32(0), HALF), 2, 0),
                                   (S(1, i32(7), i32(0), HALF), 3, 0),
                                   # rulings Q8 witness: trip 1 measures x0 through v's phi, but x0 is read unmeasured by x's
