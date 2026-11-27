@@ -1817,6 +1817,16 @@ unsigned accum(unsigned a0, double ta, unsigned x0, double tx, int n) {
     cq_invert_end();
     return cq_measure(a);
 }
+/* eff-invert rl_cross: the trip's operand reads the register's value of the trip before (prev): computed from the
+   register's chain, so no in-place form (CR rule 17): the loop runs forward */
+unsigned char cross_op(unsigned char a0, double ta, unsigned char x0, double tx, int n) {
+    unsigned char a = a0, x = x0, prev = 0;
+    cq_theta(&a, ta); cq_theta(&x, tx);
+    cq_invert_begin();
+    for (int i = 0; i < n; ++i) { unsigned char o = (unsigned char)(prev * 3) ^ x; prev = a; a += o; }
+    cq_invert_end();
+    return cq_measure(a);
+}
 /* a value of the register carried to the next trip (the pass's option C leaves such a loop forward; the oracle reverses) */
 unsigned cross(unsigned a0, double ta, int n, double p) {
     unsigned a = a0; cq_theta(&a, ta);
@@ -1828,10 +1838,12 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
 }
 """
     PROTOS = ("int items(unsigned char,double,unsigned,double,int,double);"
-              "unsigned accum(unsigned,double,unsigned,double,int);unsigned cross(unsigned,double,int,double)")
+              "unsigned accum(unsigned,double,unsigned,double,int);unsigned cross(unsigned,double,int,double);"
+              "unsigned char cross_op(unsigned char,double,unsigned char,double,int)")
     CALLS = [("items", ["unsigned char", "double", "unsigned", "double", "int", "double"]),
              ("accum", ["unsigned", "double", "unsigned", "double", "int"]),
-             ("cross", ["unsigned", "double", "int", "double"])]
+             ("cross", ["unsigned", "double", "int", "double"]),
+             ("cross_op", ["unsigned char", "double", "unsigned char", "double", "int"])]
 
     @classmethod
     def setUpClass(cls):
@@ -1860,6 +1872,14 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
             want = (a - sum(x ^ i for i in range(n))) & 0xFFFFFFFF
             self.assertEqual(self.run1(1, [i32(a), HALF, i32(x), HALF, i32(n)])[0], want, (a, x, n))
 
+    def test_operand_from_an_earlier_trip(self):
+        for a0, x, n in [(10, 5, 3), (200, 0x81, 4)]:
+            a, prev = a0, 0
+            for _ in range(n):   # forward: the update is a value made in the region
+                o = (prev * 3 & 0xFF) ^ x
+                prev, a = a, (a + o) & 0xFF
+            self.assertEqual(self.run1(3, ["0x%x" % a0, HALF, "0x%x" % x, HALF, i32(n)])[0], a, (a0, x, n))
+
     def test_cross_trip_reader(self):
         a, n = 50, 4
         start = (a + sum(i ^ 1 for i in range(n))) & 0xFFFFFFFF
@@ -1868,6 +1888,60 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
             phis += prev == (v + 1) & 0xFFFFFFFF
             prev, v = v, (v - (i ^ 1)) & 0xFFFFFFFF
         self.assertEqual(self.run1(2, [i32(a), HALF, i32(n), f64(0.25)]), (start, phis))
+
+
+class InvertRegisterKLoops(unittest.TestCase):
+    """CR rule 17 registers in a K-loop inside a region (M2b, 2026-11-27): every executed trip's update is reversed; the K
+    cut ends a run of the region from a guess and keeps its meaning (the sample ends there) for the run from F⁻¹(s)."""
+
+    SRC = """
+unsigned kloop(unsigned a0, double ta, unsigned x0, double tx) {
+    unsigned a = a0, x = x0;
+    cq_theta(&a, ta); cq_theta(&x, tx);
+    cq_invert_begin();
+    while (x > 0) { a += x; x >>= 1; }
+    cq_invert_end();
+    return cq_measure(a);
+}
+/* the trip count follows b, which the region updates before the loop: the run from s takes 8 trips (cut at K = 4),
+   the run from F⁻¹(s) 2 */
+unsigned kguess(unsigned a0, double ta, unsigned b0, double tb, unsigned m) {
+    unsigned a = a0, b = b0;
+    cq_theta(&a, ta); cq_theta(&b, tb);
+    cq_invert_begin();
+    b ^= m;
+    unsigned t = b;
+    while (t > 0) { a += t; t >>= 1; }
+    cq_invert_end();
+    return (cq_measure(a) & 0xFFFF) + (cq_measure(b) << 16);
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.o1 = compile_c("invkloop", cls.SRC)
+        cls.sp = spec("invkloop", "unsigned kloop(unsigned,double,unsigned,double);"
+                                  "unsigned kguess(unsigned,double,unsigned,double,unsigned)",
+                      [("kloop", ["unsigned", "double", "unsigned", "double"]),
+                       ("kguess", ["unsigned", "double", "unsigned", "double", "unsigned"])])
+
+    def test_trip_counts(self):
+        # K = 4: 0, K - 1, K trips reverse a's updates; K + 1 trips: the run from F⁻¹(s) is cut, the sample ends there
+        for x, trips in [(0, 0), (0b111, 3), (0b1111, 4)]:
+            want = (1000 - sum(x >> j for j in range(trips))) & 0xFFFFFFFF
+            self.assertEqual(rets(self.o1, self.sp, [{"call": 0, "args": [i32(1000), HALF, i32(x), HALF]}]),
+                             [hex(want)], x)
+        r = oracle.run_samples(self.o1, self.sp, [{"call": 0, "args": [i32(1000), HALF, i32(0b11111), HALF]}])[0]
+        self.assertTrue(r.outcome.startswith("cap:"), (r.outcome, r.reason, r.notes))
+        self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(4, True)], r.loops)
+
+    def test_guess_run_cut(self):
+        r = oracle.run_samples(self.o1, self.sp, [{"call": 1, "args": [i32(1000), HALF, i32(3), HALF, i32(0xF0)]}])[0]
+        self.assertFalse(r.failed, (r.reason, r.notes))
+        self.assertEqual(r.outcome, "ret", r.notes)
+        self.assertEqual(next(e["v"] for e in r.events if e["ev"] == "ret"), hex(996 + (0xF3 << 16)))
+        # only the run from F⁻¹(s) is recorded: 2 trips, not cut
+        self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(2, False)], r.loops)
 
 
 class TraceParse(unittest.TestCase):
