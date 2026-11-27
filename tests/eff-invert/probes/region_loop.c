@@ -1,0 +1,63 @@
+/* CR rule 17 (owner 2026-11-26, M2a): a register of a cq_invert region updated in a classically bounded loop inside the
+ * region is updated in place on its rail every trip (one gate per trip, replayed inverted at the end); the loop stays
+ * rolled, nothing is pushed or copied out for the register. */
+#include "CQ.h"
+typedef unsigned char u8;
+u8 W[4] = {5, 9, 16, 19};
+/* Grover-style: one item bit per trip (x[i], a bus cell); the trip's compare reads the register before its update and
+ * is uncomputed in the trip. */
+int rl_grover(u8 r0, double tr, double t, int n) {
+  u8 rem = r0;
+  bool x[4] = {0, 0, 0, 0};
+  cq_theta(&rem, tr);
+  cq_invert_begin();
+  for (int i = 0; i < n; ++i) {
+    if (rem >= W[i]) cq_theta(&x[i], t);
+    rem -= x[i] ? W[i] : 0;
+  }
+  cq_invert_end();
+  return cq_measure(rem) + cq_measure(x[0]);
+}
+/* The same with one carried item bit: its merge reads the trip's compare, which the reverse loop undoes from the
+ * register's value of that trip. In place per trip is owed (a non-fatal note); lowered as a value made in the region. */
+int rl_carried(u8 r0, double tr, double t, int n) {
+  u8 rem = r0;
+  cq_theta(&rem, tr);
+  bool x0 = 0;
+  cq_theta(&x0, t);
+  cq_invert_begin();
+  for (int i = 0; i < n; ++i) {
+    if (rem >= W[i]) cq_theta(&x0, t);
+    rem -= x0 ? W[i] : 0;
+  }
+  cq_invert_end();
+  return cq_measure(rem) + cq_measure(x0);
+}
+/* A plain accumulator. */
+int rl_acc(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
+  u8 a = a0, x = x0;
+  cq_theta(&a, ta);
+  cq_theta(&x, tx);
+  cq_invert_begin();
+  for (int i = 0; i < n; ++i)
+    a += x >> i;
+  if (a == k) cq_phi(p);
+  cq_invert_end();
+  return cq_measure(a) + cq_measure(x);
+}
+/* A trip value read across trips: the previous trip's register value feeds the next trip's operand. In place per trip
+ * is owed (a non-fatal note); lowered as a value made in the region. */
+int rl_cross(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
+  u8 a = a0, x = x0, prev = 0;
+  cq_theta(&a, ta);
+  cq_theta(&x, tx);
+  cq_invert_begin();
+  for (int i = 0; i < n; ++i) {
+    u8 o = (u8)(prev * 3) ^ x;
+    prev = a;
+    a += o;
+  }
+  if (a == k) cq_phi(p);
+  cq_invert_end();
+  return cq_measure(a) + cq_measure(x);
+}

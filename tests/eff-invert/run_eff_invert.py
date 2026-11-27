@@ -55,6 +55,9 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            "region_view.O1.ll": ["p_view"],   # cq-82krl
            "region_inplace.O1.ll": ["rinp_sub", "rinp_old", "rinp_two", "rinp_tmpl", "rinp_meas", "rinp_arm", "rinp_qarm",
                                     "rinp_nest", "rinp_unc"],   # rule 17 registers (owner 2026-11-26)
+           # Rule 17 M2a: a register updated in a classically bounded loop of a region. rl_carried and rl_cross have a trip
+           # value read across trips: in place per trip is owed (a note), so they FAIL against the full reversal (CR §8).
+           "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross"],
            "dup_begin.O1.ll": ["p_dup"],
            "dup_end.O1.ll": ["p_dupend"],
            "invert_arm.O1.ll": ["p_armpair", "p_armbegin", "p_armend", "p_armnest"]}
