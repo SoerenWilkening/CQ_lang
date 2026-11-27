@@ -90,3 +90,17 @@ int rc3_acc(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
   cq_invert_end();
   return cq_measure(a);
 }
+/* M2b: the Grover-style loop with a quantum item count (a K-loop): the compare reads the register in the trip. */
+int rk_grover(u8 r0, double tr, double t, u8 n0, double tn) {
+  u8 rem = r0, n = n0;
+  bool x[4] = {0, 0, 0, 0};
+  cq_theta(&rem, tr);
+  cq_theta(&n, tn);
+  cq_invert_begin();
+  for (u8 i = 0; i < n; ++i) {
+    if (rem >= W[i & 3]) cq_theta(&x[i & 3], t);
+    rem -= x[i & 3] ? W[i & 3] : 0;
+  }
+  cq_invert_end();
+  return cq_measure(rem) + cq_measure(x[0]);
+}

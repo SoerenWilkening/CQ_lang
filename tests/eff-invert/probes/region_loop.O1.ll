@@ -310,6 +310,69 @@ define range(i32 0, 256) i32 @rc3_acc(i8 noundef zeroext %0, double noundef %1, 
   ret i32 %29
 }
 
+; Function Attrs: nounwind ssp uwtable
+define range(i32 0, 257) i32 @rk_grover(i8 noundef zeroext %0, double noundef %1, double noundef %2, i8 noundef zeroext %3, double noundef %4) local_unnamed_addr #0 {
+  %6 = alloca [4 x i8], align 4
+  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %6) #4
+  store i32 0, ptr %6, align 4
+  %7 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext %0, double noundef %1) #5
+  %8 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext %3, double noundef %4) #5
+  tail call void @__cq_invert_begin() #6
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !33
+  %9 = icmp eq i8 %8, 0
+  br i1 %9, label %10, label %19
+
+10:                                               ; preds = %39, %5
+  %11 = phi i8 [ %7, %5 ], [ %41, %39 ]
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !34
+  tail call void @__cq_invert_end() #6
+  %12 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %11) #4
+  %13 = zext i8 %12 to i32
+  %14 = load i8, ptr %6, align 4, !tbaa !8, !range !12, !noundef !13
+  %15 = trunc nuw i8 %14 to i1
+  %16 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %15) #4
+  %17 = zext i1 %16 to i32
+  %18 = add nuw nsw i32 %17, %13
+  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %6) #4
+  ret i32 %18
+
+19:                                               ; preds = %5, %39
+  %20 = phi i8 [ %42, %39 ], [ 0, %5 ]
+  %21 = phi i8 [ %41, %39 ], [ %7, %5 ]
+  %22 = and i8 %20, 3
+  %23 = zext nneg i8 %22 to i64
+  %24 = getelementptr inbounds [4 x i8], ptr @W, i64 0, i64 %23
+  %25 = load i8, ptr %24, align 1, !tbaa !14
+  %26 = icmp ult i8 %21, %25
+  br i1 %26, label %33, label %27
+
+27:                                               ; preds = %19
+  %28 = getelementptr inbounds [4 x i8], ptr %6, i64 0, i64 %23
+  %29 = load i8, ptr %28, align 1, !tbaa !8, !range !12, !noundef !13
+  %30 = trunc nuw i8 %29 to i1
+  %31 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %30, double noundef %2) #5
+  %32 = zext i1 %31 to i8
+  store i8 %32, ptr %28, align 1, !tbaa !8
+  br label %33
+
+33:                                               ; preds = %27, %19
+  %34 = getelementptr inbounds [4 x i8], ptr %6, i64 0, i64 %23
+  %35 = load i8, ptr %34, align 1, !tbaa !8, !range !12, !noundef !13
+  %36 = trunc nuw i8 %35 to i1
+  br i1 %36, label %37, label %39
+
+37:                                               ; preds = %33
+  %38 = load i8, ptr %24, align 1, !tbaa !14
+  br label %39
+
+39:                                               ; preds = %33, %37
+  %40 = phi i8 [ %38, %37 ], [ 0, %33 ]
+  %41 = sub i8 %21, %40
+  %42 = add nuw i8 %20, 1
+  %43 = icmp eq i8 %42, %8
+  br i1 %43, label %10, label %19, !llvm.loop !35
+}
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
@@ -327,8 +390,8 @@ attributes #6 = { noduplicate nounwind }
 !3 = !{i32 7, !"uwtable", i32 2}
 !4 = !{i32 7, !"frame-pointer", i32 2}
 !5 = !{!"Homebrew clang version 19.1.7"}
-!6 = !{i64 2147513493}
-!7 = !{i64 2147514572}
+!6 = !{i64 2147513970}
+!7 = !{i64 2147515049}
 !8 = !{!9, !9, i64 0}
 !9 = !{!"_Bool", !10, i64 0}
 !10 = !{!"omnipotent char", !11, i64 0}
@@ -339,18 +402,21 @@ attributes #6 = { noduplicate nounwind }
 !15 = distinct !{!15, !16, !17}
 !16 = !{!"llvm.loop.mustprogress"}
 !17 = !{!"llvm.loop.unroll.disable"}
-!18 = !{i64 2147518238}
-!19 = !{i64 2147519311}
+!18 = !{i64 2147518715}
+!19 = !{i64 2147519788}
 !20 = distinct !{!20, !16, !17}
-!21 = !{i64 2147522959}
+!21 = !{i64 2147523436}
 !22 = distinct !{!22, !16, !17}
-!23 = !{i64 2147523015}
-!24 = !{i64 2147526657}
+!23 = !{i64 2147523492}
+!24 = !{i64 2147527134}
 !25 = distinct !{!25, !16, !17}
-!26 = !{i64 2147526713}
-!27 = !{i64 2147530355}
+!26 = !{i64 2147527190}
+!27 = !{i64 2147530832}
 !28 = distinct !{!28, !16, !17}
-!29 = !{i64 2147530411}
-!30 = !{i64 2147533295}
+!29 = !{i64 2147530888}
+!30 = !{i64 2147533772}
 !31 = distinct !{!31, !16, !17}
-!32 = !{i64 2147533351}
+!32 = !{i64 2147533828}
+!33 = !{i64 2147536724}
+!34 = !{i64 2147537815}
+!35 = distinct !{!35, !16, !17}

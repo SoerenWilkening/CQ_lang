@@ -1368,8 +1368,25 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     std::function<bool(const Value *, unsigned)> tripLocal = [&](const Value *v, unsigned depth) {
       return depth <= 16 && all_of(v->users(), [&](const User *u) {
                auto *ui = dyn_cast<Instruction>(u);
-               if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == H) || ui->isTerminator())
+               if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == H))
                  return false;
+               // A branch on it (not an exit test): its flag is read by the quantum merges it decides (their incoming
+               // blocks' nearest common dominator is the branch's block), which must be trip-local too.
+               if (ui->isTerminator()) {
+                 if (ui->getNumSuccessors() < 2 || any_of(successors(ui->getParent()), [&](const BasicBlock *b) { return !L.contains(b); }))
+                   return false;
+                 for (BasicBlock *b : L.blocks())
+                   for (PHINode &m : b->phis()) {
+                     if (b == H || !isQ(&m) || m.getNumIncomingValues() < 2)
+                       continue;
+                     BasicBlock *d = m.getIncomingBlock(0);
+                     for (unsigned i = 1; i < m.getNumIncomingValues(); ++i)
+                       d = DT.findNearestCommonDominator(d, m.getIncomingBlock(i));
+                     if (d == ui->getParent() && !tripLocal(&m, depth + 1))
+                       return false;
+                   }
+                 return true;
+               }
                return ui->getType()->isVoidTy() || tripLocal(ui, depth + 1);
              });
     };
