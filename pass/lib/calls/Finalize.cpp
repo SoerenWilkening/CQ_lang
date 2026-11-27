@@ -574,17 +574,26 @@ void defineTwin(Module &M, Function &twin, Function &src) {
       if (cs && cs->op == abi::Core::Copy && !cs->ctl && templ(c->getArgOperand(1)) && readsHanded(c->getArgOperand(0)))
         stale.push_back(c);
     }
+    // cq-avqv3: a chain of such clean-ups (o1 cleaned from o2, then o2 from o3) runs in the forward's order, but o2's _unc
+    // reads o1: it goes before the rewritten clean-up of every rail of the chain it reads, readers first (rule 5).
+    DenseMap<Value *, Instruction *> undoneAt;   // o -> the first instruction of its rewritten clean-up
     for (CallInst *c : stale) {
       CallInst *o = templ(c->getArgOperand(1));
       SmallVector<Value *, 4> args{o};
       SmallVector<Type *, 4> tys{o->getType()};
+      Instruction *at = c;
       for (Value *a : o->args()) {
         args.push_back(a);
         tys.push_back(a->getType());
+        if (Instruction *u = undoneAt.lookup(a); u && u->getParent() == at->getParent() && u->comesBefore(at) &&
+                                                  o->getParent() == u->getParent() && o->comesBefore(u))
+          at = u;
       }
       FunctionCallee unc = M.getOrInsertFunction((o->getCalledFunction()->getName() + "_unc").str(),
                                                  FunctionType::get(Type::getVoidTy(C), tys, false));
-      IRBuilder<>(c).CreateCall(unc, args);
+      CallInst *u = IRBuilder<>(at).CreateCall(unc, args);
+      auto *t = dyn_cast<Instruction>(c->getArgOperand(0));
+      undoneAt[o] = at == c && t && t->getParent() == c->getParent() && t->comesBefore(c) ? t : u;
       c->eraseFromParent();
     }
     // A closed set of template rails nothing else reads (each user is its own producer, _unc, copy onto it or free,
