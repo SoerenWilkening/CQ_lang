@@ -2323,6 +2323,41 @@ public:
       In.railLoads.push_back({c, &F, std::move(vals), 2});
       return c;
     }
+    // CR rule 2, "Collapse is static" (cq-1zt6z): a cq_measure inside a loop of a value defined before the loop that is not
+    // measured on every path reaching it (the loop's entry edge does not pass it) is a measurement in every trip, never a
+    // re-read of its own outcome from an earlier trip ("lowered as unmeasured after the join, and nothing is re-read"; the
+    // pass measures a copy each trip). 1 where so, per specialization.
+    Value *remeasures(IRBuilder<> &B, CallBase *CB) {
+      const Value *v = CB->getArgOperand(0);
+      while (auto *f = dyn_cast<FreezeInst>(v))
+        v = f->getOperand(0);
+      const Loop *L = LI.getLoopFor(CB->getParent());
+      auto *VI = dyn_cast<Instruction>(v);
+      if (!L || (VI && L->contains(VI)) || (!VI && !isa<Argument>(v)))
+        return B.getInt32(0);
+      std::vector<int32_t> vals(In.KI.on ? In.KI.N + 1 : 1, 0);
+      bool any = false, all = true;
+      for (const cq::Specialization *S : specs) {
+        auto isQ = [&](const Value *x) { return T.isQuantum(x, *S); };
+        bool e = isQ(v) && !cq::measuredBefore(isQ, v, CB->getParent(), CB);
+        // a K-loop's later trip re-reads the rail an earlier trip measured (the pass's measuredEarlier): no copy there
+        auto id = In.KI.idOf.find(S);
+        for (const Loop *Lp = L; e && Lp && !(VI && Lp->contains(VI)); Lp = Lp->getParentLoop())
+          if (auto q = In.KI.qexit.find(Lp->getHeader());
+              q != In.KI.qexit.end() && id != In.KI.idOf.end() && id->second < q->second.size() && q->second[id->second])
+            e = false;
+        any |= e, all &= e;
+        if (In.KI.on)
+          if (auto id = In.KI.idOf.find(S); id != In.KI.idOf.end())
+            vals[id->second] = e;
+      }
+      if (all == any || !In.KI.on)
+        return B.getInt32(any);
+      vals[0] = any;
+      auto *c = B.CreateCall(h("__cqo_sh_pick", I32, {I32, I32, I32}), {B.getInt32(1), B.getInt32(0), B.getInt32(1)});
+      In.railLoads.push_back({c, &F, std::move(vals), 2});
+      return c;
+    }
     Value *zero() { return ConstantInt::get(I32, 0); }
     Value *opaque() { return ConstantInt::get(I32, 1); }
     static bool isZero(Value *v) {
@@ -3090,7 +3125,8 @@ public:
           sh[CB] = B.CreateCall(h("__cqo_sh_leaf", I32, {}), {});
         } else if (k == KMeasure) {
           IRBuilder<> Bb(CB);
-          auto *m = Bb.CreateCall(h("__cqo_sh_measure", I32, {I32, I32}), {args[0], collapses(Bb, CB)});
+          auto *m = Bb.CreateCall(h("__cqo_sh_measure", I32, {I32, I32, I32}),
+                                  {args[0], collapses(Bb, CB), remeasures(Bb, CB)});
           // A loop-carried value's rail this trip is the incoming it took: that one is measured too (owner, cq-2z29a: the later trips re-read
           // what is computed from it alone), but only under the same static test as any collapse (CR 406-408): an incoming another
           // value reads unmeasured (measure_carried: x0, read by x's header phi and the exit test) stays a rail; the loop-carried
