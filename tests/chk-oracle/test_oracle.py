@@ -1817,6 +1817,16 @@ unsigned accum(unsigned a0, double ta, unsigned x0, double tx, int n) {
     cq_invert_end();
     return cq_measure(a);
 }
+/* eff-invert rl_cross: the trip's operand reads the register's value of the trip before (prev): computed from the
+   register's chain, so no in-place form (CR rule 17): the loop runs forward */
+unsigned char cross_op(unsigned char a0, double ta, unsigned char x0, double tx, int n) {
+    unsigned char a = a0, x = x0, prev = 0;
+    cq_theta(&a, ta); cq_theta(&x, tx);
+    cq_invert_begin();
+    for (int i = 0; i < n; ++i) { unsigned char o = (unsigned char)(prev * 3) ^ x; prev = a; a += o; }
+    cq_invert_end();
+    return cq_measure(a);
+}
 /* a value of the register carried to the next trip (the pass's option C leaves such a loop forward; the oracle reverses) */
 unsigned cross(unsigned a0, double ta, int n, double p) {
     unsigned a = a0; cq_theta(&a, ta);
@@ -1828,10 +1838,12 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
 }
 """
     PROTOS = ("int items(unsigned char,double,unsigned,double,int,double);"
-              "unsigned accum(unsigned,double,unsigned,double,int);unsigned cross(unsigned,double,int,double)")
+              "unsigned accum(unsigned,double,unsigned,double,int);unsigned cross(unsigned,double,int,double);"
+              "unsigned char cross_op(unsigned char,double,unsigned char,double,int)")
     CALLS = [("items", ["unsigned char", "double", "unsigned", "double", "int", "double"]),
              ("accum", ["unsigned", "double", "unsigned", "double", "int"]),
-             ("cross", ["unsigned", "double", "int", "double"])]
+             ("cross", ["unsigned", "double", "int", "double"]),
+             ("cross_op", ["unsigned char", "double", "unsigned char", "double", "int"])]
 
     @classmethod
     def setUpClass(cls):
@@ -1859,6 +1871,14 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
         for a, x, n in [(100, 7, 3), (0, 0xFFFFFFFF, 4), (5, 1, 0)]:
             want = (a - sum(x ^ i for i in range(n))) & 0xFFFFFFFF
             self.assertEqual(self.run1(1, [i32(a), HALF, i32(x), HALF, i32(n)])[0], want, (a, x, n))
+
+    def test_operand_from_an_earlier_trip(self):
+        for a0, x, n in [(10, 5, 3), (200, 0x81, 4)]:
+            a, prev = a0, 0
+            for _ in range(n):   # forward: the update is a value made in the region
+                o = (prev * 3 & 0xFF) ^ x
+                prev, a = a, (a + o) & 0xFF
+            self.assertEqual(self.run1(3, ["0x%x" % a0, HALF, "0x%x" % x, HALF, i32(n)])[0], a, (a0, x, n))
 
     def test_cross_trip_reader(self):
         a, n = 50, 4

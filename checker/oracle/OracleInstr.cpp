@@ -1131,14 +1131,14 @@ public:
           if (c == -1)
             continue;
           Value *o = BO->getOperand(1 - yi);
-          if (c >= 0 && reachesComp(o, c))
+          if (c >= 0 && reachesComp(o, c, I))
             continue;   // not y's in-place update (add, xor: the other operand may be the register)
           if (c == -2 && (o == BO->getOperand(yi) || [&] {   // o computed from the root itself
                 SmallPtrSet<Value *, 32> seen;
                 SmallVector<Value *, 16> work{o};
                 while (!work.empty()) {
                   Value *x = work.pop_back_val();
-                  if (x == BO->getOperand(yi))
+                  if (x == BO->getOperand(yi) || x == I)
                     return true;
                   if (seen.insert(x).second && seen.size() < 4096)
                     if (auto *J = dyn_cast<Instruction>(x))
