@@ -1870,6 +1870,60 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
         self.assertEqual(self.run1(2, [i32(a), HALF, i32(n), f64(0.25)]), (start, phis))
 
 
+class InvertRegisterKLoops(unittest.TestCase):
+    """CR rule 17 registers in a K-loop inside a region (M2b, 2026-11-27): every executed trip's update is reversed; the K
+    cut ends a run of the region from a guess and keeps its meaning (the sample ends there) for the run from F⁻¹(s)."""
+
+    SRC = """
+unsigned kloop(unsigned a0, double ta, unsigned x0, double tx) {
+    unsigned a = a0, x = x0;
+    cq_theta(&a, ta); cq_theta(&x, tx);
+    cq_invert_begin();
+    while (x > 0) { a += x; x >>= 1; }
+    cq_invert_end();
+    return cq_measure(a);
+}
+/* the trip count follows b, which the region updates before the loop: the run from s takes 8 trips (cut at K = 4),
+   the run from F⁻¹(s) 2 */
+unsigned kguess(unsigned a0, double ta, unsigned b0, double tb, unsigned m) {
+    unsigned a = a0, b = b0;
+    cq_theta(&a, ta); cq_theta(&b, tb);
+    cq_invert_begin();
+    b ^= m;
+    unsigned t = b;
+    while (t > 0) { a += t; t >>= 1; }
+    cq_invert_end();
+    return (cq_measure(a) & 0xFFFF) + (cq_measure(b) << 16);
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.o1 = compile_c("invkloop", cls.SRC)
+        cls.sp = spec("invkloop", "unsigned kloop(unsigned,double,unsigned,double);"
+                                  "unsigned kguess(unsigned,double,unsigned,double,unsigned)",
+                      [("kloop", ["unsigned", "double", "unsigned", "double"]),
+                       ("kguess", ["unsigned", "double", "unsigned", "double", "unsigned"])])
+
+    def test_trip_counts(self):
+        # K = 4: 0, K - 1, K trips reverse a's updates; K + 1 trips: the run from F⁻¹(s) is cut, the sample ends there
+        for x, trips in [(0, 0), (0b111, 3), (0b1111, 4)]:
+            want = (1000 - sum(x >> j for j in range(trips))) & 0xFFFFFFFF
+            self.assertEqual(rets(self.o1, self.sp, [{"call": 0, "args": [i32(1000), HALF, i32(x), HALF]}]),
+                             [hex(want)], x)
+        r = oracle.run_samples(self.o1, self.sp, [{"call": 0, "args": [i32(1000), HALF, i32(0b11111), HALF]}])[0]
+        self.assertTrue(r.outcome.startswith("cap:"), (r.outcome, r.reason, r.notes))
+        self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(4, True)], r.loops)
+
+    def test_guess_run_cut(self):
+        r = oracle.run_samples(self.o1, self.sp, [{"call": 1, "args": [i32(1000), HALF, i32(3), HALF, i32(0xF0)]}])[0]
+        self.assertFalse(r.failed, (r.reason, r.notes))
+        self.assertEqual(r.outcome, "ret", r.notes)
+        self.assertEqual(next(e["v"] for e in r.events if e["ev"] == "ret"), hex(996 + (0xF3 << 16)))
+        # only the run from F⁻¹(s) is recorded: 2 trips, not cut
+        self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(2, False)], r.loops)
+
+
 class TraceParse(unittest.TestCase):
     """cq-p9pty: the trace readers' fast path (json.loads's own scanner) gives json.loads's value, and raises or marks a
     bad line as json.loads did, on every kind of line (no build needed)."""
