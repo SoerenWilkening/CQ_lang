@@ -1191,8 +1191,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       stand.
 
     Examples owed (§8): a kept store and an in-place form inside a region; a rolled loop updating a
-    register inside a region, one whose trip rail reading the register is read across trips, a K-loop
-    updating one. — 44, 214; 61, 126.
+    register inside a region, rule 10 through a view in such a loop, a trip value computed from the
+    register kept alive by a carried value that is no register, a K-loop updating one. — 44, 214; 61, 126.
 
 18. **Function lifting.** Every function with a body is lowered (rule 19), once per taint mask of
     its scalar formals that a call uses (§1.4); the all-zero mask is the function itself. A
@@ -1803,10 +1803,11 @@ Owed, no source yet. Each fixes the construction its rule names:
   after the `end` through a computation, and one whose read value depends on a rotation, measurement or store
   of its body (construction owed too); `cq_invert_begin()` inside a quantum arm with its `end`
   after the join, a pair inside one arm, an `end` in each arm closing one `begin`; a kept store and an in-place
-  form inside a region; a rolled loop updating a register inside a region; a rolled loop in a region whose
-  trip rail reads a register and is read across trips or after the loop (construction owed too: a classically
-  bounded one is lowered so where no such rail exists, M2a); a K-loop updating a register inside a region
-  (construction owed too).
+  form inside a region; a rolled loop updating a register inside a region; inside a region, rule 10 through a
+  rule 3 view in a rolled loop (a carried `bool` item bit rotated under a compare of the register: its merge is a
+  select over the view, which keeps the compare past its trip; construction owed too); a trip value computed from
+  the register and kept alive by a carried value that is no register (its uncompute needs the register's value of
+  that trip; construction owed too); a K-loop updating a register inside a region (construction owed too).
 - rule 18: a static callee under `#pragma STDC FENV_ACCESS ON` measured from a plain caller (the mode literal 0,
   the empty flags rail, the copy-out of the measured result before the twin).
 - rule 19: a host call with classical arguments and no gate under a quantum predicate; an in-place callee minting
