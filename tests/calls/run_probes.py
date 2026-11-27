@@ -423,7 +423,9 @@ CASES = [
     ("ctl_kept_ak", "e2", [], "pass", [r"(?m)^define i32 @e2\((?:[^\n]*\n)*?  %\w+ = call fastcc i32 @__cq_q_h_10_b3\("]),
     ("ctl_kept_ak", "e3", [], "pass", [r"(?m)^define i32 @e3\((?:[^\n]*\n)*?  %\w+ = call fastcc i32 @__cq_q_k_10_ctl\(",
                                        r"define internal fastcc i32 @__cq_q_k_10_ctl\((?:[^\n]*\n)*?  %\w+ = call fastcc i32 @__cq_q_g_10_ctl\("]),
-    ("libm_flag", "k4", ["-cq-k=expf=9"], "pass", [r"call i32 @cqrt_tape_effect_f32_controlled\("]),
+    # cq-1472b: expf is no function rule 16 Results names, so its effect entry's result is the deferred rail, and k4
+    # measures it on every input: nothing is compared against the C program (ruling cq-dbtpi)
+    ("libm_flag", "k4", ["-cq-k=expf=9"], "structure", [r"call i32 @cqrt_tape_effect_f32_controlled\("]),
     # cq-dxii: a classical loop writing into a QRAM or slot object is not pure classical (it reaches loops-classical;
     # the QRAM probes stop there until loops-classical builds rule 14 over QRAM stores, then they become "pass").
     # cq-99z6: the twin's memory footprint (everything the clone may read or write, by its body): a replayed
@@ -645,7 +647,10 @@ def main() -> int:
                 [sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
                  "--entry", entry, *(["--samples", str(SAMPLES[probe])] if probe in SAMPLES else [])],
                 capture_output=True, text=True, cwd=ROOT / "checker")
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+            # "structure": the program reads a deferred host result on every input (ruling cq-dbtpi): no input is
+            # compared, the verdict is PASS (STRUCTURE ONLY), exit 3
+            if (expect == "structure" and (c.returncode != 3 or "STRUCTURE ONLY" not in c.stdout + c.stderr)) or \
+                    (expect != "structure" and (c.returncode != 0 or "PASS" not in c.stdout + c.stderr)):
                 why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
         print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)), flush=True)
         failures += bool(why)

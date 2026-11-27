@@ -4282,19 +4282,60 @@ public:
     return I->getType()->isVoidTy() || isa<LoadInst>(I) || isa<AtomicRMWInst>(I) || isa<AtomicCmpXchgInst>(I) ||
            I->isTerminator();
   }
+  // A bodiless callee whose result the lowered program may take from a deferred entry (rule 16 Results: every callee not
+  // named there, a libm function or `abs` included; run.py's deferred_r narrows): not the cq surface, not what the
+  // runtime replaces wholesale. Its name as deferred_r spells it (the stand-in's `cqd_fx_` and a leading \01_ dropped).
+  static StringRef hostName(const Function &G) {
+    StringRef n = G.getName();
+    n.consume_front("\x01_");
+    n.consume_front("cqd_fx_");
+    return n;
+  }
+  static bool hostCallee(const Function &G) {
+    if (G.getName().starts_with("cqd_fx_"))   // the stand-in (drivers.effect_callees)
+      return true;
+    if (!G.isDeclaration() || G.isIntrinsic())
+      return false;
+    StringRef n = hostName(G);
+    if (n.starts_with("cq") || n.starts_with("__cq"))
+      return false;
+    return llvm::none_of(LibraryNames, [&](const char *l) { return n == l; });
+  }
   void hostReads() {
-    std::vector<CallBase *> sites;
+    // cq-1472b: a direct call of any bodiless host callee (a stand-in, a real libm function, a root's model), and an
+    // indirect call, whose callee on the sample is one of the module's address-taken host callees (abs through a pointer)
+    std::vector<CallInst *> sites;
+    std::vector<Function *> taken;
+    for (Function &G : M)
+      if (hostCallee(G) && G.hasAddressTaken())
+        taken.push_back(&G);
     for (Function &F : M)
       if (!F.isDeclaration() && !isDriverFn(F))
         for (Instruction &I : instructions(F))
-          if (auto *CB = dyn_cast<CallBase>(&I); CB && Pristine.count(CB) && !CB->getType()->isVoidTy() && !CB->use_empty())
-            if (const Function *G = CB->getCalledFunction(); G && G->getName().starts_with("cqd_fx_"))
+          if (auto *CB = dyn_cast<CallInst>(&I); CB && Pristine.count(CB) && !CB->getType()->isVoidTy() && !CB->use_empty()) {
+            const Function *G = CB->getCalledFunction();
+            // an LLVM math intrinsic is the libm function it stands for (rule 18, cq::calleeName: llvm.exp.f32 is expf)
+            if (G ? hostCallee(*G) || (G->isIntrinsic() && !StringRef(cq::calleeName(*G, CB)).starts_with("llvm."))
+                  : !CB->isInlineAsm() && !taken.empty())
               sites.push_back(CB);
+          }
     if (sites.empty())
       return;
+    std::vector<Value *> names;   // per site: the callee's name, or null where an indirect callee is no host callee
+    for (CallInst *CB : sites) {
+      if (const Function *G = CB->getCalledFunction()) {
+        names.push_back(str(G->isIntrinsic() ? StringRef(cq::calleeName(*G, CB)) : hostName(*G)));
+        continue;
+      }
+      IRBuilder<> B(CB);
+      Value *n = ConstantPointerNull::get(cast<PointerType>(Ptr));
+      for (Function *G : taken)
+        n = B.CreateSelect(B.CreateICmpEQ(CB->getCalledOperand(), G), str(hostName(*G)), n);
+      names.push_back(n);
+    }
     MDNode *tag = MDNode::get(C, {});   // as shadows(): not the program's, for trips' exit regions
-    FunctionCallee callH = hook("__cqo_hscall", Void, {I32});
-    FunctionCallee readH = hook("__cqo_hsread", Void, {I32, Ptr});
+    FunctionCallee callH = hook("__cqo_hscall", Void, {I32, Ptr});
+    FunctionCallee readH = hook("__cqo_hsread", Void, {I32});
     MapVector<Instruction *, SmallVector<unsigned, 2>> sinks;
     for (unsigned id = 0; id < sites.size(); ++id) {
       SmallPtrSet<const Value *, 32> seen;
@@ -4315,13 +4356,12 @@ public:
         }
       }
       IRBuilder<> B(sites[id]->getNextNode());
-      B.CreateCall(callH, {B.getInt32(id)})->setMetadata("cqo.sh", tag);
+      B.CreateCall(callH, {B.getInt32(id), names[id]})->setMetadata("cqo.sh", tag);
     }
     for (auto &[I, ids] : sinks) {
       IRBuilder<> B(I);
       for (unsigned id : ids)
-        B.CreateCall(readH, {B.getInt32(id), str(sites[id]->getCalledFunction()->getName().drop_front(strlen("cqd_fx_")))})
-            ->setMetadata("cqo.sh", tag);
+        B.CreateCall(readH, {B.getInt32(id)})->setMetadata("cqo.sh", tag);
     }
   }
 

@@ -1972,17 +1972,23 @@ __attribute__((constructor(103))) static void hs_init(void) {
     hs_tab = mmap(0, 2 * HS_MAX * sizeof *hs_tab, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (hs_tab == MAP_FAILED) { fprintf(stderr, "cqo: mmap\n"); raise(SIGKILL); }
 }
-void __cqo_hscall(int32_t id) {
-    if (sample_running() && (uint32_t)id < HS_MAX) hs_tab[id] = *sh_genp;
-}
-void __cqo_hsread(int32_t id, const char *name) {
-    if (trips_only || !sample_running()) return;
-    if ((uint32_t)id < HS_MAX) {
-        if (hs_tab[id] != *sh_genp || hs_tab[HS_MAX + id] == *sh_genp) return;
-        hs_tab[HS_MAX + id] = *sh_genp;
+/* the site's callee name at its last call (an indirect call names the host callee it reached, or none) */
+static const char **hs_name;
+void __cqo_hscall(int32_t id, const char *name) {
+    if (!sample_running() || (uint32_t)id >= HS_MAX) return;
+    if (!hs_name) {
+        hs_name = mmap(0, HS_MAX * sizeof *hs_name, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (hs_name == MAP_FAILED) { note("internal mmap"); _exit(95); }
     }
+    hs_tab[id] = name ? *sh_genp : 0;   /* null: an indirect call of no host callee, no host result to read */
+    hs_name[id] = name;
+}
+void __cqo_hsread(int32_t id) {
+    if (trips_only || !sample_running() || (uint32_t)id >= HS_MAX || !hs_name) return;
+    if (hs_tab[id] != *sh_genp || hs_tab[HS_MAX + id] == *sh_genp) return;
+    hs_tab[HS_MAX + id] = *sh_genp;
     char b[200];
-    int m = snprintf(b, sizeof b, "{\"ev\":\"hsread\",\"name\":\"%.120s\"}", name ? name : "");
+    int m = snprintf(b, sizeof b, "{\"ev\":\"hsread\",\"name\":\"%.120s\"}", hs_name[id] ? hs_name[id] : "");
     out_long(b, (size_t)m);
 }
 /* Owner ruling 2026-11-12 (signal's EINVAL store, clarifying cq-silnj): a Darwin-built module's errno is the cell its
