@@ -477,6 +477,8 @@ def verdict(reasons: List[str], compared: Optional[int] = None) -> int:
     6); differs (1) otherwise."""
     if not reasons:
         return STRUCTURE_ONLY_STATUS if compared == 0 else PASS_STATUS
+    if compared == 0:   # the lowered run alone gave them: a violation, never an undecided matching
+        return FAIL_STATUS
     if all(_OUT_OF_BUDGET.search(r) for r in reasons):
         return ERROR_STATUS
     return FAIL_STATUS
