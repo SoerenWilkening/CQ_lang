@@ -3742,6 +3742,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     for (auto &[id, o] : rFenv)
       add(fenv::pieceKey(ctx, id), o, RailType{Kind::Int, 32});
     auto afterEnd = [&](const Value *v) { return rolled::readAfterInvertEnd(L, valueOf(v)); };
+    auto beforeEnd = [&](const Value *v) { return rolled::readBeforeInvertEnd(L, valueOf(v)); };
     rolled::Region::ExitWiring wiring = rreg->wireExits(
         rSeedScope, out, outW, nullptr, rKeptFinal,
         [&](const Value *v) {
@@ -3784,7 +3785,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
           return rolled::cleanedAfter(L, valueOf(v));
         },
         // cq-037u2 (CR rule 17 with rule 14): inside an open cq_invert region, a value read after its end is a kept copy
-        ctx.unc().invertOpen() ? function_ref<bool(const Value *)>(afterEnd) : function_ref<bool(const Value *)>());
+        ctx.unc().invertOpen() ? function_ref<bool(const Value *)>(afterEnd) : function_ref<bool(const Value *)>(),
+        function_ref<bool(const Value *)>(beforeEnd));
     for (auto &[o, first] : dups)
       *o = *slot.lookup(first);
     for (auto &[id, o] : rFenv)

@@ -4316,6 +4316,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     // cq-037u2 (CR rule 17 with rule 14): an outermost loop inside an open cq_invert region keeps a copy of each value read
     // after the region's end, made before its reverse, which then runs inside the region.
     auto afterEnd = [&](const Value *v) { return rolled::readAfterInvertEnd(top, v); };
+    auto beforeEnd = [&](const Value *v) { return rolled::readBeforeInvertEnd(top, v); };
     rolled::Region::ExitWiring wiring = wireExits(
         seedScope, out, outW, stopCur, keptFinal,
         // the environment after the loop is read by eff-fenv until it is replaced: a copy, uncomputed after that reader
@@ -4333,7 +4334,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
                  rolled::cleanedAfter(top, v);
         },
         !nested && !inTrip && !stopCur && U.invertOpen() ? function_ref<bool(const Value *)>(afterEnd)
-                                                          : function_ref<bool(const Value *)>());
+                                                          : function_ref<bool(const Value *)>(),
+        function_ref<bool(const Value *)>(beforeEnd));
     for (auto &[id, o] : fenvOut)
       fenv::bindPiece(ctx, id, o.v);
     std::vector<unsigned> &scs = wiring.scs;

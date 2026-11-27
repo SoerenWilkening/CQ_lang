@@ -421,6 +421,40 @@ void lowerCall(LoweringContext &ctx, CallBase &CB) {
     for (auto &[V, h] : fr.rebound)
       ctx.rebind(V, {Operand{h, true}});
     Instruction *endCall = &*std::prev(ctx.B().GetInsertPoint());
+    // cq-ebdl7: a loop value read inside the region after the loop and after its end (and every merge of it read after the
+    // end) is read after the end from a kept copy made right before the end marker.
+    if (!fr.copyAtEnd.empty()) {
+      SmallVector<const Value *, 4> ws;
+      SmallPtrSet<const Value *, 8> seenW;
+      SmallVector<const Value *, 4> work(fr.copyAtEnd.begin(), fr.copyAtEnd.end());
+      while (!work.empty()) {
+        const Value *w = work.pop_back_val();
+        if (!seenW.insert(w).second)
+          continue;
+        ws.push_back(w);
+        for (const User *u : w->users())
+          if (isa<PHINode>(u))
+            work.push_back(u);
+      }
+      IRBuilderBase::InsertPointGuard g(ctx.B());
+      ctx.B().SetInsertPoint(endCall);
+      for (const Value *w : ws) {
+        auto bi = sh.binds.find(w);
+        if (bi == sh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle ||
+            none_of(w->users(), [&](const User *u) {
+              auto *ui = dyn_cast<Instruction>(u);
+              return ui && ui->getFunction() == CI->getFunction() && isPotentiallyReachable(CI, ui);
+            }))
+          continue;
+        Value *r = bi->second.front().v;
+        RailType rw = railTypeOf(w->getType());
+        CallInst *f = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, rw},
+                                   {Constant::getNullValue(irTypeOf(ctx.M.getContext(), rw))});
+        ctx.unc().noteUse(ctx.unc().idOf(r), ctx.emitCore(abi::CoreSpec{abi::Core::Copy, rw}, {r, f}));
+        ctx.unc().recordExternal(f, Role::Output);
+        ctx.rebind(w, {Operand{f, true}});
+      }
+    }
     closeRegionRails(ctx, *CI);
     SmallVector<RailId, 2> ids;
     for (Value *cp : fr.copies)

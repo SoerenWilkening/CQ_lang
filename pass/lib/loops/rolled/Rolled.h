@@ -92,6 +92,9 @@ bool keptByReader(LoweringContext &ctx, const llvm::Loop &top, const llvm::Value
 // and pure instructions, which the spine recomputes after the end)? wireExits' afterEnd for a loop lowered inside an open
 // region.
 bool readAfterInvertEnd(const llvm::Loop &top, const llvm::Value *v);
+// cq-ebdl7 (CR rule 17): is v, a value of the loop `top`, also read inside the open region, before its end (by an instruction
+// outside the loop that no end precedes, directly or through merges)?
+bool readBeforeInvertEnd(const llvm::Loop &top, const llvm::Value *v);
 
 class Region {
 public:
@@ -210,7 +213,8 @@ public:
                        llvm::function_ref<bool(const llvm::Value *)> scopedOf,
                        llvm::function_ref<void(const llvm::Value *, Operand)> put,
                        llvm::function_ref<bool(const llvm::Value *)> perTripCopy = nullptr,
-                       llvm::function_ref<bool(const llvm::Value *)> afterEnd = nullptr);
+                       llvm::function_ref<bool(const llvm::Value *)> afterEnd = nullptr,
+                       llvm::function_ref<bool(const llvm::Value *)> beforeEnd = nullptr);
   bool finishExits(llvm::BasicBlock *T, unsigned seedScope, const ExitWiring &w, bool keptInPlace,
                    const llvm::Instruction *latchTerm, std::shared_ptr<Region> self, llvm::BasicBlock *X = nullptr);
 
