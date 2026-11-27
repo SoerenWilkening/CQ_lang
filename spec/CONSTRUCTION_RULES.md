@@ -1123,7 +1123,10 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     entry incoming is a register, whose trip update is such an update and whose trip predicate and
     operand do not read it, is updated in place on the register's rail every trip (under a quantum
     trip predicate `a_j` as `y += a_j ? o : 0`): no carried rail, no per-trip clean-up, nothing
-    pushed for it, and the repeat after the `end` (below) does not recompute it. A clone does not
+    pushed for it, no copy-out at the loop's exit, and the repeat after the `end` (below) does not
+    recompute it; whether its image reaches the `end` is asked as outside loops. A trip rail that
+    reads the register reads it as the trip has it, and is uncomputed where the register still holds
+    that value (owner 2026-11-27: every loop in a region is reversed this way). A clone does not
     own its argument's rail, so a call never updates a register in place; a register passed by
     address is a bus cell, below. Classical code runs forward, no gate. An update that is none of
     these (`sub o, y`, `mul` by an odd literal, a select or loop update whose condition reads `y`)
@@ -1188,7 +1191,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       stand.
 
     Examples owed (§8): a kept store and an in-place form inside a region; a rolled loop updating a
-    register inside a region. — 44, 214; 61, 126.
+    register inside a region, one whose trip rail reading the register is read across trips, a K-loop
+    updating one. — 44, 214; 61, 126.
 
 18. **Function lifting.** Every function with a body is lowered (rule 19), once per taint mask of
     its scalar formals that a call uses (§1.4); the all-zero mask is the function itself. A
@@ -1799,7 +1803,10 @@ Owed, no source yet. Each fixes the construction its rule names:
   after the `end` through a computation, and one whose read value depends on a rotation, measurement or store
   of its body (construction owed too); `cq_invert_begin()` inside a quantum arm with its `end`
   after the join, a pair inside one arm, an `end` in each arm closing one `begin`; a kept store and an in-place
-  form inside a region; a rolled loop updating a register inside a region.
+  form inside a region; a rolled loop updating a register inside a region; a rolled loop in a region whose
+  trip rail reads a register and is read across trips or after the loop (construction owed too: a classically
+  bounded one is lowered so where no such rail exists, M2a); a K-loop updating a register inside a region
+  (construction owed too).
 - rule 18: a static callee under `#pragma STDC FENV_ACCESS ON` measured from a plain caller (the mode literal 0,
   the empty flags rail, the copy-out of the measured result before the twin).
 - rule 19: a host call with classical arguments and no gate under a quantum predicate; an in-place callee minting
