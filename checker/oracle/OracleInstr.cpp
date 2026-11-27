@@ -1057,11 +1057,22 @@ public:
         r.e->setMetadata("cqo.inv", md);
       }
       DenseMap<Value *, unsigned> mem;   // chain value -> comp
-      auto inLoopOf = [&](const Instruction *I, const R &r) {
+      // A classically bounded loop of the region is modelled (M2a): every executed trip's update is one event of the run.
+      // A loop with a quantum exit (rule 14: a K-loop, analyseCutoffs) keeps the forward model until M2b (the K cut of a
+      // run from a guess): in each specialization where a register's update lies in one, the register is not active.
+      auto kLoopSpecs = [&](const Instruction *I, const R &r, std::vector<int32_t> &act) {
         for (const Loop *L = LI.getLoopFor(I->getParent()); L; L = L->getParentLoop())
           if (r.blocks.count(L->getHeader()) || L->getHeader() == r.b->getParent())
-            return true;
-        return false;
+            if (auto q = KI.qexit.find(L->getHeader()); q != KI.qexit.end())
+              for (size_t i = 1; i < q->second.size() && i < act.size(); ++i)
+                if (q->second[i])
+                  act[i] = 0;
+      };
+      auto inLoopOf = [&](const Instruction *, const R &) { return false; };
+      // the header of a loop inside r (its phis carry a register from trip to trip)
+      auto regionLoop = [&](const BasicBlock *BB, const R &r) -> const Loop * {
+        const Loop *L = LI.getLoopFor(BB);
+        return L && L->getHeader() == BB && r.blocks.count(BB) && BB != r.b->getParent() ? L : nullptr;
       };
       auto reachesComp = [&](Value *V, unsigned c) {
         SmallPtrSet<Value *, 32> seen;
@@ -1099,9 +1110,10 @@ public:
         return c;
       };
       // `I` as an update of a chain value: {y's operand, RegKind}
+      DenseSet<Instruction *> notImage;   // updates the liveness rule removed: values made in the region (redo below)
       auto asUpdate = [&](Instruction *I, const R &r) -> std::optional<std::pair<unsigned, int>> {
         auto *BO = dyn_cast<BinaryOperator>(I);
-        if (!BO || !intReg(BO) || inLoopOf(I, r))
+        if (!BO || !intReg(BO) || inLoopOf(I, r) || notImage.count(I))
           return std::nullopt;
         unsigned opc = BO->getOpcode();
         if (opc != Instruction::Add && opc != Instruction::Xor && opc != Instruction::Sub)
@@ -1172,14 +1184,19 @@ public:
         if (a->getParent() == b2->getParent())
           return a->comesBefore(b2);
         SmallPtrSet<BasicBlock *, 16> seen;
-        SmallVector<BasicBlock *, 16> work(succ_begin(a->getParent()), succ_end(a->getParent()));
+        SmallVector<BasicBlock *, 16> work;
+        for (BasicBlock *Y : successors(a->getParent()))
+          if (const Loop *L = regionLoop(Y, r); !L || !L->contains(a->getParent()))
+            work.push_back(Y);
         while (!work.empty()) {
           BasicBlock *X = work.pop_back_val();
           if (!r.blocks.count(X) || !seen.insert(X).second)
             continue;
           if (X == b2->getParent())
             return true;
-          work.append(succ_begin(X), succ_end(X));
+          for (BasicBlock *Y : successors(X))
+            if (const Loop *L = regionLoop(Y, r); !L || !L->contains(X))   // not the latch edge: one trip
+              work.push_back(Y);
         }
         return false;
       };
@@ -1203,6 +1220,11 @@ public:
             outer = false;
         if (!outer)
           continue;
+        // An update the liveness rule removes may have taken an operand as its register that a later update needed
+        // (`a += x ^ i`: x ^ i first read as an update of x): the region is classified again without it.
+        size_t nComps0 = invComps.size(), nMembers0 = invMembers.size();
+        DenseMap<Value *, unsigned> mem0 = mem;
+      redo:
         for (BasicBlock *BB : rpo)
           for (Instruction &I : *BB) {
             if (!r.body.count(&I))
@@ -1218,13 +1240,22 @@ public:
               else if (int a = chainOf(S->getTrueValue(), r, false); a >= 0 && a == chainOf(S->getFalseValue(), r, false))
                 y = S->getTrueValue();
             } else if (auto *P = dyn_cast<PHINode>(&I)) {
+              const Loop *HL = regionLoop(P->getParent(), r);
               if (!inLoopOf(P, r) && P->getNumIncomingValues()) {
-                int a = chainOf(P->getIncomingValue(0), r, false);
-                for (Value *in : P->incoming_values())
-                  if (a < 0 || chainOf(in, r, false) != a)
-                    a = -1;
-                if (a >= 0)
-                  y = P->getIncomingValue(0);
+                int a = -3;
+                for (unsigned k2 = 0; k2 < P->getNumIncomingValues(); ++k2) {
+                  if (HL && HL->contains(P->getIncomingBlock(k2)))
+                    continue;   // a latch incoming: checked below
+                  int c2 = chainOf(P->getIncomingValue(k2), r, false);
+                  if (c2 == -2 && a == -3)
+                    c2 = chainOf(P->getIncomingValue(k2), r, true);
+                  a = a == -3 || a == c2 ? c2 : -1;
+                  if (a < 0)
+                    break;
+                  y = P->getIncomingValue(k2);
+                }
+                if (a < 0)
+                  y = nullptr;
               }
             } else if (auto *CB = dyn_cast<CallInst>(&I)) {
               const Function *G = CB->getCalledFunction();
@@ -1250,6 +1281,32 @@ public:
             mem[&I] = c;
             invMembers.push_back({WeakTrackingVH(&I), (unsigned)c, k, op, yIdx, fyIdx});
           }
+        // A chain value whose chain operand is not (a header phi whose latch incoming is no update of it) is none
+        for (bool changed = true; changed;) {
+          changed = false;
+          for (size_t i = 0; i < invMembers.size(); ++i) {
+            InvMember &m = invMembers[i];
+            auto *I = dyn_cast_or_null<Instruction>(&*m.v);
+            if (m.kind == MRoot || !I || !r.body.count(I))
+              continue;
+            auto ok = [&](Value *x) { auto it = mem.find(x); return it != mem.end() && it->second == m.comp; };
+            bool good = true;
+            if (m.kind == MUpd || m.kind == MSel)
+              good = ok(I->getOperand(m.yIdx));
+            else if (m.kind == MRot)
+              good = ok(cast<CallInst>(I)->getArgOperand(0));
+            else if (auto *P = dyn_cast<PHINode>(I))
+              good = llvm::all_of(P->incoming_values(), ok);
+            else if (auto *S = dyn_cast<SelectInst>(I))
+              good = ok(S->getTrueValue()) && ok(S->getFalseValue());
+            if (!good) {
+              mem.erase(I);
+              invMembers.erase(invMembers.begin() + i--);
+              changed = true;
+            }
+          }
+        }
+        SmallVector<Instruction *, 4> removedUpd;
         // An image is the register from there on: it reaches the region's end (a reader after it, or a later image or
         // merge of the same register). A sum only the region reads (`if (x + z > 3)`) is a value made in the region.
         // shortcut: a register image no one reads after the end (rule 17's R2: `rem -= w; if (rem > 3) ...`, rem dead
@@ -1269,15 +1326,30 @@ public:
                 live = true;
             }
             if (!live) {
+              if (m.kind == MUpd || m.kind == MSel)
+                removedUpd.push_back(I);
               mem.erase(I);
               invMembers.erase(invMembers.begin() + i--);
               changed = true;
             }
           }
         }
+        if (!removedUpd.empty()) {
+          notImage.insert(removedUpd.begin(), removedUpd.end());
+          invComps.resize(nComps0);
+          invMembers.resize(nMembers0);
+          mem = mem0;
+          goto redo;
+        }
         for (const InvMember &m : invMembers)
           if (m.kind == MUpd || m.kind == MSel)
-            invComps[m.comp].updated = true;
+            if (auto *I = dyn_cast_or_null<Instruction>(&*m.v); I && r.body.count(I)) {
+              invComps[m.comp].updated = true;
+              kLoopSpecs(I, r, invComps[m.comp].active);
+            }
+        for (InvComp &c : invComps)
+          if (c.F == &F)
+            c.active[0] = llvm::any_of(ArrayRef<int32_t>(c.active).drop_front(), [](int32_t v) { return v != 0; });
       }
       // each region's registers: the chains with an update inside it
       for (size_t i = 0; i < regs.size(); ++i)
