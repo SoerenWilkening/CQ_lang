@@ -565,12 +565,17 @@ void Unit::planRuleSix(Loop &L, Case c) {
     // Nothing else in the loop reads the chain (the clean-up of the next trip frees it); a reader after
     // the loop reads the final rail. Rule 17 (M2a): a register's chain may be read in its trip by what is uncomputed
     // there; an old trip value read after the loop, or a reader read across trips, keeps today's lowering (owed).
-    bool cross = false;
+    bool cross = false, carriedOld = false;
     if (reg)
-      for (const Value *x : {static_cast<const Value *>(&p)})
-        for (const User *usr : x->users())
-          if (auto *ui = dyn_cast<Instruction>(usr); ui && !is_contained(ups, ui) && (!L.contains(ui) || !tripLocal(ui, 0)))
-            cross = true;
+      for (const User *usr : p.users())
+        if (auto *ui = dyn_cast<Instruction>(usr); ui && !is_contained(ups, ui) && (!L.contains(ui) || !tripLocal(ui, 0))) {
+          cross = true;
+          // The old value carried into the next trip (a header phi reads it): the next trip's operand may be computed from
+          // the register's chain, so its update is no in-place form (rule 17): a value made in the region, no note.
+          carriedOld |= isa<PHINode>(ui) && ui->getParent() == header;
+        }
+    if (reg && carriedOld)
+      continue;
     for (const Instruction *x : chain)
       for (const User *usr : x->users()) {
         if (usr == &p || is_contained(chain, usr))
@@ -584,9 +589,9 @@ void Unit::planRuleSix(Loop &L, Case c) {
           ok = false;
       }
     if (reg && ok && (cross || rotated || ups.size() != 1 || !initDead(L, p.getIncomingValueForBlock(pre), &p))) {
-      noteUnbuilt("loops-classical: rule 17: a register's update in a loop of a cq_invert region whose old value is read "
-                  "across trips or after the loop, or a chain of several updates (in place per trip owed); lowered as "
-                  "a value made in the region",
+      noteUnbuilt("loops-classical: rule 17: a register's update in a loop of a cq_invert region whose trip value is "
+                  "kept past its trip, or a chain of several updates (in place per trip owed); lowered as a value made "
+                  "in the region",
                   &p);
       continue;
     }

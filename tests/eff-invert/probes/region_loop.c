@@ -18,8 +18,9 @@ int rl_grover(u8 r0, double tr, double t, int n) {
   cq_invert_end();
   return cq_measure(rem) + cq_measure(x[0]);
 }
-/* The same with one carried item bit: its merge reads the trip's compare, which the reverse loop undoes from the
- * register's value of that trip. In place per trip is owed (a non-fatal note); lowered as a value made in the region. */
+/* The same with one carried item bit: its merge is a select over the bit's i8 view, which keeps the trip's compare
+ * alive for the reverse loop, a value computed from the register (rule 10 through a rule 3 view in a rolled loop is
+ * owed, CR §8): lowered as a value made in the region with a note; FAILS against the full reversal. */
 int rl_carried(u8 r0, double tr, double t, int n) {
   u8 rem = r0;
   cq_theta(&rem, tr);
@@ -45,8 +46,8 @@ int rl_acc(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
   cq_invert_end();
   return cq_measure(a) + cq_measure(x);
 }
-/* A trip value read across trips: the previous trip's register value feeds the next trip's operand. In place per trip
- * is owed (a non-fatal note); lowered as a value made in the region. */
+/* The previous trip's register value feeds the next trip's operand: the operand is computed from the register's chain,
+ * so the update is no in-place form (rule 17): a value made in the region, forward. */
 int rl_cross(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
   u8 a = a0, x = x0, prev = 0;
   cq_theta(&a, ta);
