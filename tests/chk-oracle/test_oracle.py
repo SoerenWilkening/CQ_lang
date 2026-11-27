@@ -1944,6 +1944,35 @@ unsigned kguess(unsigned a0, double ta, unsigned b0, double tb, unsigned m) {
         self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(2, False)], r.loops)
 
 
+class LoopRemeasure(unittest.TestCase):
+    """cq-1zt6z (CR rule 2, "Collapse is static"): a cq_measure in a classically bounded loop of a value the loop's entry
+    reaches unmeasured is a measurement in every trip (the pass measures a copy each trip), never a re-read of the earlier
+    trip's outcome; one measured before the loop is a re-read in every trip. Inside a cq_invert region each is a flush
+    point (rule 17), so the phases between them run forward."""
+
+    def test_measure_each_trip(self):
+        o1 = compile_c("lremeas", """
+int lr_in(unsigned char b0, double tb, int n) {
+    unsigned char b = b0; cq_theta(&b, tb);
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += cq_measure(b);
+    return s;
+}
+int lr_before(unsigned char b0, double tb, int n) {
+    unsigned char b = b0; cq_theta(&b, tb);
+    int s = cq_measure(b);
+    for (int i = 0; i < n; ++i) s += cq_measure(b);
+    return s;
+}
+""")
+        sp = spec("lremeas", "int lr_in(unsigned char,double,int);int lr_before(unsigned char,double,int)",
+                  [("lr_in", ["unsigned char", "double", "int"]), ("lr_before", ["unsigned char", "double", "int"])])
+        kinds = lambda c: [e["kind"] for e in oracle.trace_sample(o1, sp, {"call": c, "args": ["0x5", HALF, i32(3)]})
+                           if e["ev"] == "site" and e["kind"] in ("measure", "read")]
+        self.assertEqual(kinds(0), ["measure"] * 3)
+        self.assertEqual(kinds(1), ["measure"] + ["read"] * 3)
+
+
 class TraceParse(unittest.TestCase):
     """cq-p9pty: the trace readers' fast path (json.loads's own scanner) gives json.loads's value, and raises or marks a
     bad line as json.loads did, on every kind of line (no build needed)."""

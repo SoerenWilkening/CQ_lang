@@ -719,8 +719,9 @@ static int sh_classical(uint32_t n) {
 static int sh_uniform(uintptr_t p, uint64_t len, uint32_t *node, uint32_t *ep);
 static void sh_pin(uint32_t n);
 static int sh_pending_collapse;
-uint32_t __cqo_sh_measure(uint32_t n, int32_t every) {
-    sh_pending_read = sh_classical(n);
+uint32_t __cqo_sh_measure(uint32_t n, int32_t every, int32_t remeasure) {
+    /* remeasure: a measurement in every trip of its loop, never a re-read of an earlier trip's outcome (cq-1zt6z) */
+    sh_pending_read = !remeasure && sh_classical(n);
     sh_pending_collapse = every != 0;
     if (sh_pending_read) return n;
     if (every) {
