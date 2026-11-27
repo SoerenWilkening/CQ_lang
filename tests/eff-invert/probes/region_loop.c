@@ -76,3 +76,17 @@ int rk_acc(u8 a0, double ta, u8 x0, double tx, u8 k, double p) {
   cq_invert_end();
   return cq_measure(a);
 }
+/* M2b, case 3: a classically bounded loop with a quantum exit updating a register: y += a_j ? x_j : 0 every trip. */
+int rc3_acc(u8 a0, double ta, u8 x0, double tx, int n, u8 k, double p) {
+  u8 a = a0, x = x0;
+  cq_theta(&a, ta);
+  cq_theta(&x, tx);
+  cq_invert_begin();
+  for (int i = 0; i < n && x > 0; ++i) {
+    a += x;
+    x >>= 1;
+  }
+  if (a == k) cq_phi(p);
+  cq_invert_end();
+  return cq_measure(a);
+}

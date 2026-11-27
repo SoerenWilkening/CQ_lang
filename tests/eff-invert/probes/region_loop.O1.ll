@@ -270,6 +270,46 @@ define range(i32 0, 256) i32 @rk_acc(i8 noundef zeroext %0, double noundef %1, i
   ret i32 %22
 }
 
+; Function Attrs: nounwind ssp uwtable
+define range(i32 0, 256) i32 @rc3_acc(i8 noundef zeroext %0, double noundef %1, i8 noundef zeroext %2, double noundef %3, i32 noundef %4, i8 noundef zeroext %5, double noundef %6) local_unnamed_addr #0 {
+  %8 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext %0, double noundef %1) #5
+  %9 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext %2, double noundef %3) #5
+  tail call void @__cq_invert_begin() #6
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !30
+  %10 = icmp sgt i32 %4, 0
+  %11 = icmp ne i8 %9, 0
+  %12 = select i1 %10, i1 %11, i1 false
+  br i1 %12, label %16, label %13
+
+13:                                               ; preds = %16, %7
+  %14 = phi i8 [ %8, %7 ], [ %20, %16 ]
+  %15 = icmp eq i8 %14, %5
+  br i1 %15, label %26, label %27
+
+16:                                               ; preds = %7, %16
+  %17 = phi i32 [ %22, %16 ], [ 0, %7 ]
+  %18 = phi i8 [ %21, %16 ], [ %9, %7 ]
+  %19 = phi i8 [ %20, %16 ], [ %8, %7 ]
+  %20 = add i8 %18, %19
+  %21 = lshr i8 %18, 1
+  %22 = add nuw nsw i32 %17, 1
+  %23 = icmp slt i32 %22, %4
+  %24 = icmp ugt i8 %18, 1
+  %25 = select i1 %23, i1 %24, i1 false
+  br i1 %25, label %16, label %13, !llvm.loop !31
+
+26:                                               ; preds = %13
+  tail call void @cq_phi(double noundef %6) #4
+  br label %27
+
+27:                                               ; preds = %13, %26
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !32
+  tail call void @__cq_invert_end() #6
+  %28 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %14) #4
+  %29 = zext i8 %28 to i32
+  ret i32 %29
+}
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
@@ -287,8 +327,8 @@ attributes #6 = { noduplicate nounwind }
 !3 = !{i32 7, !"uwtable", i32 2}
 !4 = !{i32 7, !"frame-pointer", i32 2}
 !5 = !{!"Homebrew clang version 19.1.7"}
-!6 = !{i64 2147513080}
-!7 = !{i64 2147514159}
+!6 = !{i64 2147513493}
+!7 = !{i64 2147514572}
 !8 = !{!9, !9, i64 0}
 !9 = !{!"_Bool", !10, i64 0}
 !10 = !{!"omnipotent char", !11, i64 0}
@@ -299,15 +339,18 @@ attributes #6 = { noduplicate nounwind }
 !15 = distinct !{!15, !16, !17}
 !16 = !{!"llvm.loop.mustprogress"}
 !17 = !{!"llvm.loop.unroll.disable"}
-!18 = !{i64 2147517825}
-!19 = !{i64 2147518898}
+!18 = !{i64 2147518238}
+!19 = !{i64 2147519311}
 !20 = distinct !{!20, !16, !17}
-!21 = !{i64 2147522546}
+!21 = !{i64 2147522959}
 !22 = distinct !{!22, !16, !17}
-!23 = !{i64 2147522602}
-!24 = !{i64 2147526244}
+!23 = !{i64 2147523015}
+!24 = !{i64 2147526657}
 !25 = distinct !{!25, !16, !17}
-!26 = !{i64 2147526300}
-!27 = !{i64 2147529942}
+!26 = !{i64 2147526713}
+!27 = !{i64 2147530355}
 !28 = distinct !{!28, !16, !17}
-!29 = !{i64 2147529998}
+!29 = !{i64 2147530411}
+!30 = !{i64 2147533295}
+!31 = distinct !{!31, !16, !17}
+!32 = !{i64 2147533351}

@@ -355,6 +355,10 @@ private:
   };
   std::vector<R6> plan6;
   DenseSet<const Value *> keptFinal;   // the final rails of cleaned chains: read after the loop in place
+  // CR rule 17 (M2b, case 3): the header phis of an outermost case-3 loop in an open region that are bound to a register's rail
+  // on every trip (planRegionCase3); the spine gates their update under the trip rail.
+  DenseSet<const PHINode *> reg3;
+  void planRegionCase3(Loop &L);
   const R6 *r6Of(const PHINode *p) const {
     for (const R6 &r : plan6)
       if (r.p == p)
@@ -429,6 +433,81 @@ void Unit::disjuncts(const Value *c, bool positive, SmallVectorImpl<Disj> &out,
 }
 
 bool Unit::initDead(Loop &L, const Value *init, const PHINode *p) { return exits::initDead(ctx, L, init, p); }
+
+// CR rule 17 (M2b, case 3): in an open region, an outermost case-3 loop's carried value whose initial value is a register of
+// the region, whose trip update is an add, xor or sub of it (operand 0 of a sub) with an operand and exit tests that do not
+// read it, read in the trip otherwise only by what is uncomputed there, and whose image reaches the region's end: the
+// register's rail on every trip (no carried rail, no select), its update a gate under the trip rail (regionInPlace).
+void Unit::planRegionCase3(Loop &L) {
+  spine::Shared &sh = spine::shared(ctx);
+  BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
+  if (sh.regions.empty() || nested || inTrip || !U.invertOpen() || !pre || !latch)
+    return;
+  std::function<bool(const Value *, const PHINode *, unsigned)> readsP = [&](const Value *v, const PHINode *p,
+                                                                             unsigned depth) -> bool {
+    if (v == p)
+      return true;
+    auto *x = dyn_cast<Instruction>(v);
+    if (!x || !L.contains(x) || depth > 32 || (isa<PHINode>(x) && x->getParent() == header))
+      return false;
+    return any_of(x->operands(), [&](const Use &u) { return readsP(u.get(), p, depth + 1); });
+  };
+  std::function<bool(const Value *, unsigned)> tripLocal = [&](const Value *v, unsigned depth) {
+    return depth <= 16 && all_of(v->users(), [&](const User *u) {
+             auto *ui = dyn_cast<Instruction>(u);
+             if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == header) || ui->isTerminator())
+               return false;
+             return ui->getType()->isVoidTy() || tripLocal(ui, depth + 1);
+           });
+  };
+  std::function<bool(const Value *, unsigned)> reachesEnd = [&](const Value *v, unsigned depth) {
+    if (depth > 16)
+      return false;
+    if (rolled::readAfterInvertEnd(top, v))
+      return true;
+    return any_of(v->users(), [&](const User *u) {
+      auto *ui = dyn_cast<Instruction>(u);
+      return ui && !L.contains(ui) && (isa<PHINode>(ui) || isa<BinaryOperator>(ui)) && reachesEnd(ui, depth + 1);
+    });
+  };
+  SmallVector<BasicBlock *, 4> exiting;
+  L.getExitingBlocks(exiting);
+  for (PHINode &p : header->phis()) {
+    if (!isQ(&p) || !p.getType()->isIntegerTy() || r6Of(&p))
+      continue;
+    auto bi = sh.binds.find(p.getIncomingValueForBlock(pre));
+    if (bi == sh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle || !U.recorded(bi->second.front().v) ||
+        !U.regionRegister(U.idOf(bi->second.front().v)))
+      continue;
+    auto *Up = dyn_cast<BinaryOperator>(p.getIncomingValueForBlock(latch));
+    unsigned op = Up ? Up->getOpcode() : 0;
+    if (!Up || !L.contains(Up) || Up->getOperand(0) == Up->getOperand(1) ||
+        !(op == Instruction::Add || op == Instruction::Xor || (op == Instruction::Sub && Up->getOperand(0) == &p)) ||
+        (Up->getOperand(0) != &p && Up->getOperand(1) != &p))
+      continue;
+    bool ok = !readsP(Up->getOperand(Up->getOperand(0) == &p ? 1 : 0), &p, 0) && reachesEnd(Up, 0);
+    for (BasicBlock *x : exiting)
+      if (auto *br = dyn_cast<BranchInst>(x->getTerminator()); br && br->isConditional())
+        ok &= !readsP(br->getCondition(), &p, 0);
+      else
+        ok = false;
+    for (const User *u : p.users())
+      if (u != Up)
+        ok &= isa<Instruction>(u) && L.contains(cast<Instruction>(u)) && tripLocal(u, 0);
+    for (const User *u : Up->users())
+      if (u != &p && isa<Instruction>(u) && L.contains(cast<Instruction>(u)))
+        ok = false;   // shortcut: the new value read again in its trip (owed with the copy rule); lowered as today
+    if (!ok) {
+      noteUnbuilt("loops-classical: rule 17: a register's update in a case-3 loop of a cq_invert region whose value is read "
+                  "past its trip, by the exit tests or by the operand (in place per trip owed); lowered as a value made in "
+                  "the region",
+                  &p);
+      continue;
+    }
+    reg3.insert(&p);
+    sh.regionLoopPhis.insert(&p);
+  }
+}
 
 void Unit::planRuleSix(Loop &L, Case c) {
   BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
@@ -1285,6 +1364,9 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   // its state and its mirror undoes the trip), never a register of the program: no rule 6 chain keeps it.
   if (outermost && !inTrip)
     planRuleSix(L, c);
+  reg3.clear();
+  if (outermost && !inTrip && c == Case::ClassicalBoundQuantumExit)
+    planRegionCase3(L);
     if (c != Case::ClassicalBoundQuantumExit)
       planRuleSixMerges(L);
 
@@ -1546,6 +1628,16 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       auto [v, q] = inits[k++];
       PHINode *np = ctx.B().CreatePHI(q ? handleTy(ctx.M.getContext()) : v->getType(), 2, p.getName());
       np->addIncoming(v, entryFrom);
+      if (reg3.count(&p)) {
+        // Rule 17 (M2b): the register's rail on every trip (np carries it unchanged), updated in place by the trip's gate.
+        if (ctx.bound(&p))
+          ctx.rebind(&p, {Operand{v, true}});
+        else
+          ctx.bind(&p, v);
+        keptFinal.insert(v);
+        carried.push_back({&p, np, q, false});
+        continue;
+      }
       if (q) {
         ctx.unc().recordExternal(np, Role::UserRegister);
         if (!r6Of(&p))
@@ -2064,6 +2156,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
           spine::shared(ctx).carriedFinal.insert(sel);
           nexts.push_back(sel);
         }
+      } else if (reg3.count(cv.orig)) {
+        nexts.push_back(o.v);   // the register itself: the trip's gate updated it in place
       } else if (c3) {
         nexts.push_back(select(aCur, o, Operand{cv.np, true}, railOf(cv.orig->getType())));
       } else {
