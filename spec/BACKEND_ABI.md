@@ -822,8 +822,8 @@ its fields; a format entry when the fields its format string consumes are writte
   inverse (an Ry or P by the same gate with the negated angle; `add_<W>(s, d)` by `sub_<W>(s, d)`
   and the reverse, `addc_<W>(h, lit)` by `addc_<W>(h, −lit)`, §1.15; a self-inverse gate, i.e.
   every template, every `_unc`, every core XOR gate, by itself). Allocations are not gates and keep their
-  place (the rail exists from its `alloc`); a `free` recorded inside the region is performed after
-  the reversed list. A measurement, a bus store or an effect entry performed at its call inside the region has
+  place (the rail exists from its `alloc`); a `free` recorded inside the region is performed no earlier than the
+  last reversed gate on its rail and no later than the end of the reversed list (the rail is `|0⟩` there, so its qubits may serve the next rail). A measurement, a bus store or an effect entry performed at its call inside the region has
   no inverse: it flushes the gates recorded before it forward (it needs them) and is
   performed in place, the store's slot kept (§1.10); only the gates recorded after the last such event are reversed at `end`. A
   bus load and a bus swap are self-inverse gates; a tape write is an XOR gate and an abort flag
