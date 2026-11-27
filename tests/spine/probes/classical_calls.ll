@@ -19,8 +19,12 @@ define double @classical_calls(double %x0, double %t, i32 %c, double %d) {
   %r = call double @cq_measure_f64(double %q)
   ret double %r
 }
-; CHECK classical_calls: call i32 @ext(i32 %{{c}})
-; CHECK classical_calls: call i32 @puts(ptr @s)
+; ext and puts are effect entries on the tape, not calls (rule 16: a table clone of this function exists, so the
+; module has an event and the externally visible entry is called after one)
+; CHECK classical_calls: call void @cqrt_tape_effect_controlled(i32 %{{f}}, i32 %{{t}}, ptr @.cq.effect.ext, i32 1)
+; CHECK classical_calls: call void @cqrt_tape_effect_controlled(i32 %{{f}}, i32 %{{t}}, ptr @.cq.effect.puts, i32 1)
+; CHECK-COUNT classical_calls: call i32 @ext( 0
+; CHECK-COUNT classical_calls: call i32 @puts( 0
 ; CHECK classical_calls: call double @llvm.fabs.f64(double %{{d}})
 ; CHECK classical_calls: @cq_template_fabs_f64(i32
 ; CHECK-COUNT classical_calls: cq_phi 0

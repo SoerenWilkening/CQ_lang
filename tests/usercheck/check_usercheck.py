@@ -265,8 +265,8 @@ def unit_mopw(spec_root):
 def mutants(ref_text):
     """name -> a wrong lowered module of 01_add_classical_const (add_classical)."""
     ry = "  call void @cqrt_ry_i32(i32 %4, double %1)"
-    add = "  %5 = call i32 @cq_template_add_i32_hl(i32 %4, i32 %2)"
-    meas = "  %7 = call i32 @cqrt_measure_i32(i32 %5)"
+    add = "  call void @cqrt_addc_i32(i32 %4, i32 %2)"
+    meas = "  %5 = call i32 @cqrt_measure_i32(i32 %4)"
     for s in (ry, add, meas):
         if s not in ref_text:
             raise SystemExit(f"01's reference changed: {s!r} not found")
@@ -279,7 +279,7 @@ def mutants(ref_text):
     swapped[i_ry], swapped[i_add] = lines[i_add], lines[i_ry]
     out["add_before_ry"] = "\n".join(swapped) + "\n"
     out["measure_classical_input"] = ref_text.replace(meas, meas + "\n  %bad = add i32 %0, %2").replace(
-        "  ret i32 %7", "  ret i32 %bad")
+        "  ret i32 %5", "  ret i32 %bad")
     body = re.search(r"(define i32 @add_classical\([^)]*\)[^{]*\{)(.*?)(\n\})", ref_text, re.S)
     out["empty"] = ref_text[:body.end(1)] + "\n  ret i32 0" + ref_text[body.start(3):]
     return out

@@ -4,8 +4,8 @@
 For probes/conc.O1.ll and probes/setjmp.O1.ll it checks, and fails on:
   - cq-lower (with its built-in structural verifier) exits 0, and plain cq-verify accepts the output;
   - p_vol_internal drops `volatile` (an unobservable access is the plain one), while
-    p_vol_observable puts both volatile accesses to @obs_counter on the bus (cq-6b2i1) and p_atomic_classical keeps its
-    atomic store and load (the host performs them);
+    p_vol_observable puts both volatile accesses to @obs_counter on the bus (cq-6b2i1) and p_atomic_classical is a bus store and load of the non-constant global (rules 20, 24: an atomic access is
+    the ordinary access);
   - every entry is §6-equal to its own C program (`python3 -m cqcheck user`, the C oracle).
 ERRORS (probes that must make cq-lower exit non-zero with a named message) is empty since cq-lyzw.
 p_sj_* (setjmp.O1.ll) are 101's construction (rule 24's one pairing by operand): a longjmp is an escaped
@@ -79,8 +79,8 @@ ROOTS = {"conc_threads_rt.O1.ll": ["ext_job"], "decl_ret.O1.ll": ["ext_job"]}
 SHAPES = {"p_vol_internal": (None, r"volatile"),
           "p_vol_observable": (r"cqrt_qram_load_i32_hl\([^\n]*@obs_counter[\s\S]*cqrt_qram_store_i32_hl\([^\n]*@obs_counter",
                                r"volatile"),
-          "p_atomic_classical": (r"store atomic i32 %\d+, ptr @acell seq_cst[\s\S]*load atomic i32, ptr @acell seq_cst",
-                                 None),
+          "p_atomic_classical": (r"cqrt_qram_store_i32_hl\([^\n]*@acell[\s\S]*cqrt_qram_load_i32_hl\([^\n]*@acell",
+                                 r"load atomic|store atomic"),   # rules 20, 24
           "p_vol_local": (None, r"volatile"),
           "p_atomic_rmw": (r"cqrt_qram_swap_i32", r"atomicrmw"),
           "f_add_cells": (None, None), "f_old": (r"cqrt_qram_swap_i32_hl", None), "f_new": (r"cqrt_qram_swap_i32_hl", None),
@@ -118,7 +118,7 @@ SHAPES = {"p_vol_internal": (None, r"volatile"),
           "p_join_qresult": (r"call ptr @qjob\(", _THR),
           "p_thr_plain": (r"call ptr @boxjob\(", _THR), "p_thr_qresult": (r"call i32 @qret\(", _THR),
           "p_thr_table": (r"@__cq_clone_resolve\(", _THR), "p_thr_qsel": (r"@__cq_clone_at\(", _THR),
-          "p_thr_ext": (r"call i32 @__cq_q_ext_job_1_t\([\s\S]*call void @__cq_q_ext_job_1_t_unc\(", _THR), "p_thr_global": (None, _THR),
+          "p_thr_ext": (r"call i32 @__cq_q_ext_job_0_t\([\s\S]*call void @__cq_q_ext_job_0_t_unc\(", _THR), "p_thr_global": (None, _THR),
           "p_thr_nullres": (r"call i32 @qret\(", _THR), "p_thr_noask": (r"call ptr @njob\(", _THR),
           "p_runtime_qjob": (r"@__cq_clone_resolve\(", _THR),
           "p_ret": (r"call i32 @__cq_q_ext_job_1_t\([\s\S]*cqrt_copy_i64\([\s\S]*call void @__cq_q_ext_job_1_t_unc\(", None)}

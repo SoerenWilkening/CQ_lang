@@ -1,7 +1,7 @@
 ; cq-nzlq (owner ruling 2026-11-02, CR rules 9, 14, 18): a classical integer division or remainder the
 ; lowering computes where the C program may not run it gets a safe divisor (select of 1 where the divisor
 ; is 0 or, signed, the pair is MIN / -1), so the host never traps on an input where C never divides:
-; s3 a quantum arm (rule 9), s2b a case-3 masked trip, s4 the K trips of a quantum-exit loop, s5 a clone
+; s3 a quantum arm (rule 9), s2b a case-3 masked trip, s4 the rolled loop body of a quantum-exit loop (rule 14: one division, not K copies), s5 a clone
 ; called unconditionally from a quantum arm (and its twin), s6 the MIN / -1 guard. s7 runs its divisions
 ; exactly where C does (the entry block, a case-1 loop): no guard. Every sdiv/srem below must read a
 ; %cq.safediv select: the counts of all divisions and of guarded ones are equal.
@@ -9,8 +9,8 @@
 ; CHECK-COUNT s3: sdiv i32 1000, %cq.safediv 1
 ; CHECK-COUNT s2b: sdiv i32 1
 ; CHECK-COUNT s2b: sdiv i32 1000, %cq.safediv 1
-; CHECK-COUNT s4: sdiv i32 4
-; CHECK-COUNT s4: sdiv i32 1000, %cq.safediv 4
+; CHECK-COUNT s4: sdiv i32 1
+; CHECK-COUNT s4: sdiv i32 1000, %cq.safediv 1
 ; CHECK-COUNT __cq_q_g5_10: srem i32 1
 ; CHECK-COUNT __cq_q_g5_10: srem i32 1000, %cq.safediv 1
 ; CHECK-COUNT __cq_q_g5_10_unc: srem i32 1

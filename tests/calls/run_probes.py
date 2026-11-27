@@ -441,11 +441,11 @@ CASES = [
     # cq-s2zz (CR rule 27 Results, rules 25, 26): a declared clone with an aggregate result (a struct of handles,
     # one twin) and an aggregate argument (one digit per field). "lower": the callees have no body anywhere,
     # so neither oracle can run them.
-    ("declared_aggr", "da_res", [], "lower", [r"call \{ i32, i32 \} @__cq_q_ext_rot_10\(i32 %\d+, double %\d+, i32 4\)"]),
+    ("declared_aggr", "da_res", [f"-cq-roots={PROBES / 'declared_aggr.roots'}"], "lower", [r"call \{ i32, i32 \} @__cq_q_ext_rot_10_t\(i32 %\d+, double %\d+, i32 4\)"]),
     # cq-s2zz (CR rule 19): taint's candidate set (calleeCandidates); a QROM of callee tags whose candidate has a
     # phase (its _ctl clone under tag == k, the twin through its _pure), a candidate with a classical result
     # seeded into the select merge; a classical dispatch merging a struct result field by field.
-    ("declared_aggr", "da_arg", [], "lower", [r"call i32 @__cq_q_ext_sum_10\(i32 %\d+, i64 %\d+, i32 4\)"]),
+    ("declared_aggr", "da_arg", [f"-cq-roots={PROBES / 'declared_aggr.roots'}"], "lower", [r"call i32 @__cq_q_ext_sum_10_t\(i32 %\d+, i64 %\d+, i32 4\)"]),
     # cq-sd95 (CR rule 21, §1.4; musl erfl's __polevll): a readonly formal over host tables of different lengths
     # (T3 names no cell for a formal that writes none) crosses as a triple with a classical tag and idx; the
     # clone reads through the caller's pointer (a constant GEP into @B roots at @B in the object table).
@@ -647,7 +647,7 @@ def main() -> int:
                 capture_output=True, text=True, cwd=ROOT / "checker")
             if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
                 why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
-        print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)))
+        print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)), flush=True)
         failures += bool(why)
     print("FAILED" if failures else "ok")
     return 1 if failures else 0

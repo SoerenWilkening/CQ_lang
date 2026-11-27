@@ -100,18 +100,23 @@ MEASURED = {"m_r8": [("measured", "i32"), ("kept_entangled", "i32"), ("measured"
 # cq-zpe8: measured on one arm and again after the join's loop; §6 only (the kept rails depend on the arm; the
 # loop is classical, so no reverse loop).
 MEASURED_SEC6 = ["m_join", "m_join2"]
-# cq-50qq: m_join2 at c == d == 0 (measured nowhere): x alone is kept (frozen), y is cleaned under the classical flag.
-MEASURED_NONE = {"m_join2": [("frozen", "i32")]}
+# cq-50qq: m_join2 at c == d == 0 (measured nowhere): x is kept (frozen), y is cleaned under the classical flag. The observable
+# volatile store m_sink = c is a bus store, kept with its tape slot and value rail (rules 5 sentence 3, 24).
+MEASURED_NONE = {"m_join2": [("frozen", "i32"), ("store_kept", "i32"), ("tape_slot", "i32")]}
 # 176: a trip-local sub-loop (value(x) read by the oracle flag only) reversed inside its parent's trip.
 TRIPLOCAL_PROBE = PROBES / "triplocal.O1.ll"
 TRIPLOCAL = ["t_grover"]
 # 72, 188: QRAM stores in a classically bounded trip (F1b: the reverse loop deferred after the array's later uses).
 QRAM_PROBE = PROBES / "qram_trip.O1.ll"
 QRAM = ["q_fill", "q_hist"]
-# cq-djnk, cq-9o04: kept rails after a loop that writes memory (every sample): only the measured values and x.
+# cq-djnk, cq-9o04: kept rails after a loop that writes memory (every sample). Rule 5 sentence 3: every bus store that is not
+# the in-place form is kept with its tape slot and value rail. k_hist: the measured values and the 16 byte stores of
+# `h[4] = {0}` (rule 22: a kept tape slot each, one kept seed rail; the loop's own increments are reversed). k_whole: x,
+# the measured cells, and the four stores of the loop (tape slot and value rail each).
 MEMKEEP_PROBE = PROBES / "memkeep.O1.ll"
-MEMKEEP = {"k_hist": [("measured", "i32"), ("measured", "i32")],
-           "k_whole": [("frozen", "i32")] + [("measured", "i32")] * 4}
+MEMKEEP = {"k_hist": [("measured", "i32"), ("measured", "i32"), ("store_kept", "i8")] + [("tape_slot", "i8")] * 16,
+           "k_whole": [("frozen", "i32")] + [("measured", "i32")] * 4 + [("store_kept", "i32")] * 4 +
+                      [("tape_slot", "i32")] * 4}
 # cq-w3cd: a classical branch or switch nested in a quantum arm of a trip (rule 8), its mixed join (rule 9).
 CARM_PROBE = PROBES / "carm.O1.ll"
 CARM = ["a_diamond", "a_inner", "a_phase"]

@@ -39,7 +39,10 @@ define i32 @sel_upd(i32 %x0, double %tx, i32 %y0, double %ty, i32 %z0, double %t
   ret i32 %s
 }
 ; CHECK-COUNT sel_upd: call void @cqrt_copy_i32( 1
-; CHECK-COUNT sel_upd: call i32 @cq_template_xor_i32( 2
+; rule 6, a select of an update: y ^ select(c, z, 0), the in-place xor being the copy gate
+; CHECK-COUNT sel_upd: call i32 @cq_template_xor_i32( 0
+; CHECK-COUNT sel_upd: call i32 @cq_template_select_i32_hl( 1
+; CHECK-COUNT sel_upd: call void @cq_template_select_i32_hl_unc( 1
 
 define i32 @three(i32 %x0, double %tx, i32 %y0, double %ty, i32 %k) {
 entry:

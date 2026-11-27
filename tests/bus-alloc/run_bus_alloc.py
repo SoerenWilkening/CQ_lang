@@ -72,7 +72,7 @@ INPLACE = {
         "ip_read_theta_nobus": True,
         "ip_before_prev": False,         # cq-i2gdy: a step before the preceding store is not in the interval
         "ip_before_prev_change": False,
-        "ip_change_reader": False,       # the second change's address is not computed before the first: d = 0
+        "ip_change_reader": True,        # rule 5 Readers: both changes' addresses are gep chains over live values, d = the AND of two tests
         "ip_change_reader_d": True,
         "ip_prev_form_reader": True,
         "ip_loop_k": False,              # cq-5cie9: the store runs again without its load
