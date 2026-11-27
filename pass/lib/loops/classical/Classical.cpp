@@ -359,6 +359,13 @@ private:
   // on every trip (planRegionCase3); the spine gates their update under the trip rail.
   DenseSet<const PHINode *> reg3;
   void planRegionCase3(Loop &L);
+  // cq-vmsoe (CR rules 3, 10, 17): a carried view of one narrow register inside a cq_invert region (a bool item bit -O1
+  // widened to a byte around its trip's state preparation): the header phi is a view of the register's rail (Shared::views),
+  // rotated in place in the trip, its merge a view merge (rule 10 through rule 3); nothing carried. phi -> the rail; and
+  // the trip merges that are the register's (its latch incomings).
+  DenseMap<const PHINode *, Value *> viewCarried;
+  DenseSet<const Value *> viewMerges;
+  void planCarriedViews(Loop &L);
   const R6 *r6Of(const PHINode *p) const {
     for (const R6 &r : plan6)
       if (r.p == p)
@@ -509,6 +516,47 @@ void Unit::planRegionCase3(Loop &L) {
   }
 }
 
+void Unit::planCarriedViews(Loop &L) {
+  spine::Shared &sh = spine::shared(ctx);
+  BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
+  if (sh.regions.empty() || nested || inTrip || !U.invertOpen() || !pre || !latch)
+    return;
+  for (PHINode &p : header->phis()) {
+    auto *z = dyn_cast<ZExtInst>(p.getIncomingValueForBlock(pre));
+    auto *V = dyn_cast<PHINode>(p.getIncomingValueForBlock(latch));
+    if (!isQ(&p) || !p.getType()->isIntegerTy() || !z || !V || !L.contains(V) || V->getParent() == header)
+      continue;
+    unsigned M = z->getSrcTy()->getIntegerBitWidth();
+    auto bi = sh.binds.find(z->getOperand(0));
+    if (bi == sh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle)
+      continue;
+    Value *R = bi->second.front().v;
+    auto narrowTrunc = [&](const User *u) {
+      auto *t = dyn_cast<TruncInst>(u);
+      return t && t->getDestTy()->getIntegerBitWidth() == M;
+    };
+    // The trip's state preparation: zext(cq_theta(trunc p)), merged with p itself.
+    auto prep = [&](const Value *x) {
+      auto *zz = dyn_cast<ZExtInst>(x);
+      auto *th = zz ? dyn_cast<CallInst>(zz->getOperand(0)) : nullptr;
+      auto *t = th && th->arg_size() == 2 ? dyn_cast<TruncInst>(th->getArgOperand(0)) : nullptr;
+      return t && t->getOperand(0) == &p && calls::classify(*th, ctx.T, ctx.S) == calls::Class::Theta &&
+             zz->hasOneUse() && th->hasOneUse();
+    };
+    bool ok = all_of(V->incoming_values(), [&](const Value *x) { return x == &p || prep(x); }) &&
+              any_of(V->incoming_values(), [&](const Value *x) { return prep(x); });
+    for (const User *u : p.users())
+      ok &= u == V || narrowTrunc(u);
+    for (const User *u : V->users())
+      ok &= u == &p || narrowTrunc(u);
+    if (!ok)
+      continue;
+    viewCarried[&p] = R;
+    viewMerges.insert(V);
+    sh.views[&p] = spine::Shared::View{R, M};
+  }
+}
+
 void Unit::planRuleSix(Loop &L, Case c) {
   BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
   if (!pre)
@@ -543,7 +591,7 @@ void Unit::planRuleSix(Loop &L, Case c) {
             BasicBlock *d = m.getIncomingBlock(0);
             for (unsigned i = 1; i < m.getNumIncomingValues(); ++i)
               d = DT.findNearestCommonDominator(d, m.getIncomingBlock(i));
-            if (d == ui->getParent() && !tripLocal(&m, depth + 1))
+            if (d == ui->getParent() && !viewMerges.count(&m) && !tripLocal(&m, depth + 1))
               return false;
           }
       }
@@ -1360,6 +1408,10 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   }
 
   plan6.clear();
+  viewCarried.clear();
+  viewMerges.clear();
+  if (outermost && !inTrip && c == Case::ClassicalBound)
+    planCarriedViews(L);
   // cq-h5uj: inside a K-loop trip the loop's final value is a value of that trip (the K-loop selects it into
   // its state and its mirror undoes the trip), never a register of the program: no rule 6 chain keeps it.
   if (outermost && !inTrip)
@@ -1475,6 +1527,10 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     return Operand{np, q};
   };
   for (PHINode &p : header->phis()) {
+    if (auto vc = viewCarried.find(&p); vc != viewCarried.end()) {
+      inits.push_back({vc->second, true});   // cq-vmsoe: the register's rail itself
+      continue;
+    }
     Operand o = startOf(p);
     bool q = isQ(&p);
     if (const R6 *r = q ? r6Of(&p) : nullptr) {
@@ -1628,6 +1684,10 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       auto [v, q] = inits[k++];
       PHINode *np = ctx.B().CreatePHI(q ? handleTy(ctx.M.getContext()) : v->getType(), 2, p.getName());
       np->addIncoming(v, entryFrom);
+      if (viewCarried.count(&p)) {
+        carried.push_back({&p, np, q, false});   // cq-vmsoe: a view of the register (Shared::views), not bound
+        continue;
+      }
       if (reg3.count(&p)) {
         // Rule 17 (M2b): the register's rail on every trip (np carries it unchanged), updated in place by the trip's gate.
         if (ctx.bound(&p))
@@ -2069,6 +2129,10 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         nexts.push_back(ctx.B().CreateAdd(cv.np, ConstantInt::get(cv.np->getType(), 1)));
         continue;
       }
+      if (auto vc = viewCarried.find(cv.orig); vc != viewCarried.end()) {
+        nexts.push_back(vc->second);   // cq-vmsoe: the register, rotated in place in the trip (its merge is a view)
+        continue;
+      }
       Operand o = ctx.operand(cv.orig->getIncomingValueForBlock(latch));
       if (!cv.q) {
         if (o.handle)
@@ -2296,6 +2360,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         ctx.bind(&p, q ? asHandle(o, p.getType()) : o.v);
         continue;
       }
+      if (!real && q && viewMerges.count(&p) && spine::viewMerge(ctx, p))
+        continue;   // cq-vmsoe: the register's state-prep merge through its view: the register
       if (!real) {
         if (!q)
           internalError("loops-classical: a classical phi at a linearized join", &p);
@@ -4236,6 +4302,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   for (const Instruction *v : liveOut) {
     if (!isQ(v) && !c3)
       continue;
+    if (spine::shared(ctx).views.count(v) && !ctx.bound(v))
+      continue;   // cq-vmsoe: a view of a register, read after the loop narrow through Shared::views
     if (c3) {
       if (auto n = nextOf.find(v); n != nextOf.end()) {
         unsigned k = 0;
