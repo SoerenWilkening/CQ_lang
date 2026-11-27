@@ -251,11 +251,17 @@ struct Shared {
   struct RegionFrame {
     llvm::SmallVector<std::pair<const llvm::Value *, llvm::Value *>, 2> rebound;
     llvm::SmallVector<llvm::Value *, 2> copies;
+    // cq-ebdl7 (rules 14, 17): values of a loop in the region read inside the region after the loop and after its end: read
+    // in place until the end, then from a kept copy made right before the end (Dispatch).
+    llvm::SmallVector<const llvm::Value *, 2> copyAtEnd;
   };
   std::vector<RegionFrame> regions;
   // The original updates lowered as a region's in-place gate, and the quantum phis merging a register with itself:
   // bound to the register's handle, no rule 6 after them.
   llvm::DenseSet<const llvm::Value *> regionGated;
+  // CR rule 17 (M2b): the header phis of rolled loops in an open region that a loop module bound to a register's rail for
+  // every trip; regionInPlace gates their trip update under the trip's flag.
+  llvm::DenseSet<const llvm::Value *> regionLoopPhis;
   // §1.4: a table clone's K formal.
   llvm::Value *tableK = nullptr;
   // Rule 19: the controlled copies a _ctl clone measured: each is the value (a rail), never uncomputed.

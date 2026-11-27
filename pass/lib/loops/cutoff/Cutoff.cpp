@@ -1346,6 +1346,100 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
         six.insert(h);
     }
   }
+  // CR rule 17 (owner 2026-11-26, M2b): in an open cq_invert region, a carried value whose initial value is a register of
+  // the region, whose trip update is an add, xor or sub of it (operand 0 of a sub) with an operand and trip tests that do
+  // not read it, read in the trip otherwise only by what is uncomputed there, and whose image reaches the region's end, is
+  // the register's rail on every trip: no carried rail, nothing pushed, no select; the spine gates the update under the
+  // trip's flag, y += a_j ? o : 0 (regionInPlace, regionLoopPhis).
+  DenseSet<const PHINode *> regLoop;
+  spine::Shared &rsh = spine::shared(ctx);
+  if (top && !multi && !rsh.regions.empty() && ctx.unc().invertOpen()) {
+    BasicBlock *pre = L.getLoopPredecessor();
+    // Does v read h inside the loop (through the trip's instructions, not through another header phi)?
+    std::function<bool(const Value *, const PHINode *, unsigned)> readsH = [&](const Value *v, const PHINode *h,
+                                                                                unsigned depth) -> bool {
+      if (v == h)
+        return true;
+      auto *x = dyn_cast<Instruction>(v);
+      if (!x || !L.contains(x) || depth > 32 || (isa<PHINode>(x) && x->getParent() == H))
+        return false;
+      return any_of(x->operands(), [&](const Use &u) { return readsH(u.get(), h, depth + 1); });
+    };
+    std::function<bool(const Value *, unsigned)> tripLocal = [&](const Value *v, unsigned depth) {
+      return depth <= 16 && all_of(v->users(), [&](const User *u) {
+               auto *ui = dyn_cast<Instruction>(u);
+               if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == H))
+                 return false;
+               // A branch on it (not an exit test): its flag is read by the quantum merges it decides (their incoming
+               // blocks' nearest common dominator is the branch's block), which must be trip-local too.
+               if (ui->isTerminator()) {
+                 if (ui->getNumSuccessors() < 2 || any_of(successors(ui->getParent()), [&](const BasicBlock *b) { return !L.contains(b); }))
+                   return false;
+                 for (BasicBlock *b : L.blocks())
+                   for (PHINode &m : b->phis()) {
+                     if (b == H || !isQ(&m) || m.getNumIncomingValues() < 2)
+                       continue;
+                     BasicBlock *d = m.getIncomingBlock(0);
+                     for (unsigned i = 1; i < m.getNumIncomingValues(); ++i)
+                       d = DT.findNearestCommonDominator(d, m.getIncomingBlock(i));
+                     if (d == ui->getParent() && !tripLocal(&m, depth + 1))
+                       return false;
+                   }
+                 return true;
+               }
+               return ui->getType()->isVoidTy() || tripLocal(ui, depth + 1);
+             });
+    };
+    std::function<bool(const Value *, unsigned)> reachesEnd = [&](const Value *v, unsigned depth) {
+      if (depth > 16)
+        return false;
+      if (rolled::readAfterInvertEnd(L, v))
+        return true;
+      return any_of(v->users(), [&](const User *u) {
+        auto *ui = dyn_cast<Instruction>(u);
+        return ui && !L.contains(ui) && (isa<PHINode>(ui) || isa<BinaryOperator>(ui)) && reachesEnd(ui, depth + 1);
+      });
+    };
+    SmallVector<BasicBlock *, 4> exiting;
+    L.getExitingBlocks(exiting);
+    for (PHINode *h : hphis) {
+      if (!pre || !isQ(h) || !h->getType()->isIntegerTy() || exitRail.count(h) || qind.count(h))
+        continue;
+      auto bi = rsh.binds.find(h->getIncomingValueForBlock(pre));
+      if (bi == rsh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle ||
+          !ctx.unc().recorded(bi->second.front().v) || !ctx.unc().regionRegister(ctx.unc().idOf(bi->second.front().v)))
+        continue;
+      auto *Up = dyn_cast<BinaryOperator>(h->getIncomingValueForBlock(latch));
+      unsigned op = Up ? Up->getOpcode() : 0;
+      if (!Up || !L.contains(Up) || Up->getOperand(0) == Up->getOperand(1) ||
+          !(op == Instruction::Add || op == Instruction::Xor || (op == Instruction::Sub && Up->getOperand(0) == h)) ||
+          (Up->getOperand(0) != h && Up->getOperand(1) != h))
+        continue;
+      const Value *o = Up->getOperand(Up->getOperand(0) == h ? 1 : 0);
+      bool ok = !readsH(o, h, 0) && reachesEnd(Up, 0);
+      for (BasicBlock *x : exiting)
+        if (auto *br = dyn_cast<BranchInst>(x->getTerminator()); br && br->isConditional())
+          ok &= !readsH(br->getCondition(), h, 0);
+        else
+          ok = false;
+      for (const User *u : h->users())
+        if (u != Up)
+          ok &= isa<Instruction>(u) && L.contains(cast<Instruction>(u)) && tripLocal(u, 0);
+      for (const User *u : Up->users())
+        if (u != h && isa<Instruction>(u) && L.contains(cast<Instruction>(u)))
+          ok = false;   // shortcut: the new value read again in its trip, owed with the copy rule; lowered as today
+      if (!ok) {
+        noteUnbuilt("loops-cutoff: rule 17: a register's update in a K-loop of a cq_invert region whose value is read past "
+                    "its trip, by the trip tests or by the operand (in place per trip owed); lowered as a value made in the "
+                    "region",
+                    h);
+        continue;
+      }
+      regLoop.insert(h);
+      six.erase(h);
+      rsh.regionLoopPhis.insert(h);
+    }
+  }
   // The state: header phis bound to their initial values (a classical initial value of a quantum phi
   // becomes a seed rail).
   for (PHINode *h : hphis) {
@@ -2576,6 +2670,11 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
                        (isa<LoadInst>(I) && !bus::hostAccess(ctx, I));
         if (auto *II = dyn_cast<IntrinsicInst>(&I); II && (II->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(II)))
           effects = false;
+        // Rule 17 (M2b): a register's in-place update is a gate on a rail that outlives the trip: under the trip predicate.
+        if (isa<BinaryOperator>(I) && any_of(hphis, [&](PHINode *h) {
+              return spine::shared(ctx).regionLoopPhis.count(h) && h->getIncomingValueForBlock(latch) == &I;
+            }))
+          effects = true;
         if (!effects) {
           bool varies = !isQ(&I) && any_of(I.operands(), [&](const Use &U) { return perTrip.count(U.get()); });
           // cq-nzlq: a classical division computed in a trip the C program may not run gets a safe
@@ -3082,6 +3181,11 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     for (PHINode *h : hphis) {
       Operand o = ctx.operand(h);
       PHINode *p;
+      if (regLoop.count(h)) {
+        set(h, o);   // rule 17 (M2b): the register's rail on every trip, updated in place by the trip's gate
+        rKeptFinal.insert(o.v);   // read in place after the loop, never copied out (it is the register)
+        continue;
+      }
       if (six.count(h)) {
         // cq-9kcq S4, rule 6 (as loops-classical's r6Of): the phi is the old rail each trip cleans (trip 0: the initial
         // rail, a seed or a dead rail, a register the clean-up frees), no carried rail the reverse undoes.
@@ -3655,6 +3759,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     for (auto &[id, o] : rFenv)
       add(fenv::pieceKey(ctx, id), o, RailType{Kind::Int, 32});
     auto afterEnd = [&](const Value *v) { return rolled::readAfterInvertEnd(L, valueOf(v)); };
+    auto beforeEnd = [&](const Value *v) { return rolled::readBeforeInvertEnd(L, valueOf(v)); };
     rolled::Region::ExitWiring wiring = rreg->wireExits(
         rSeedScope, out, outW, nullptr, rKeptFinal,
         [&](const Value *v) {
@@ -3697,7 +3802,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
           return rolled::cleanedAfter(L, valueOf(v));
         },
         // cq-037u2 (CR rule 17 with rule 14): inside an open cq_invert region, a value read after its end is a kept copy
-        ctx.unc().invertOpen() ? function_ref<bool(const Value *)>(afterEnd) : function_ref<bool(const Value *)>());
+        ctx.unc().invertOpen() ? function_ref<bool(const Value *)>(afterEnd) : function_ref<bool(const Value *)>(),
+        function_ref<bool(const Value *)>(beforeEnd));
     for (auto &[o, first] : dups)
       *o = *slot.lookup(first);
     for (auto &[id, o] : rFenv)

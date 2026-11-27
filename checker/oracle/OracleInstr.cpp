@@ -901,6 +901,8 @@ public:
   std::vector<InvMember> invMembers;
   std::vector<InvRegion> invRegions;
   std::vector<InvCell> invCells;
+  std::vector<WeakTrackingVH> invProgram;
+  std::vector<std::pair<BasicBlock *, AllocaInst *>> tripCounters;   // trips(): a loop header's trip counter
 
   // The instructions strictly between `b` and its matching marker on every path, when the pair is block-structured: one
   // matching marker, every path from b reaches it (or ends in unreachable), no block of the body is entered from outside,
@@ -1057,19 +1059,25 @@ public:
         r.e->setMetadata("cqo.inv", md);
       }
       DenseMap<Value *, unsigned> mem;   // chain value -> comp
-      auto inLoopOf = [&](const Instruction *I, const R &r) {
-        for (const Loop *L = LI.getLoopFor(I->getParent()); L; L = L->getParentLoop())
-          if (r.blocks.count(L->getHeader()) || L->getHeader() == r.b->getParent())
-            return true;
-        return false;
+      // Every loop of the region is modelled (M2a, M2b): each executed trip's update is one event of the run; a K-loop's cut
+      // ends a run that is not the region's own (cqo_rt.c ri_cut).
+      auto inLoopOf = [&](const Instruction *, const R &) { return false; };
+      // the header of a loop inside r (its phis carry a register from trip to trip)
+      auto regionLoop = [&](const BasicBlock *BB, const R &r) -> const Loop * {
+        const Loop *L = LI.getLoopFor(BB);
+        return L && L->getHeader() == BB && r.blocks.count(BB) && BB != r.b->getParent() ? L : nullptr;
       };
-      auto reachesComp = [&](Value *V, unsigned c) {
+      // V computed from register c's chain; `self` (an update being classified) counts as the chain too: an operand that
+      // reads it through a loop's header phi reads the register's value of an earlier trip (CR rule 17: no in-place form)
+      auto reachesComp = [&](Value *V, unsigned c, Value *self = nullptr) {
         SmallPtrSet<Value *, 32> seen;
         SmallVector<Value *, 16> work{V};
         while (!work.empty()) {
           Value *x = work.pop_back_val();
           if (!seen.insert(x).second || seen.size() > 4096)
             continue;
+          if (x == self)
+            return true;
           if (auto it = mem.find(x); it != mem.end() && it->second == c)
             return true;
           if (auto *I = dyn_cast<Instruction>(x))
@@ -1099,6 +1107,8 @@ public:
         return c;
       };
       // `I` as an update of a chain value: {y's operand, RegKind}
+      // (update, y's operand) the classification removed: no update of that operand (redo below)
+      DenseSet<std::pair<Instruction *, unsigned>> notImage;
       auto asUpdate = [&](Instruction *I, const R &r) -> std::optional<std::pair<unsigned, int>> {
         auto *BO = dyn_cast<BinaryOperator>(I);
         if (!BO || !intReg(BO) || inLoopOf(I, r))
@@ -1115,18 +1125,20 @@ public:
             return std::nullopt;
         }
         for (unsigned yi = 0; yi < (opc == Instruction::Sub ? 1u : 2u); ++yi) {
+          if (notImage.count({I, yi}))
+            continue;
           int c = chainOf(BO->getOperand(yi), r, false);
           if (c == -1)
             continue;
           Value *o = BO->getOperand(1 - yi);
-          if (c >= 0 && reachesComp(o, c))
-            return std::nullopt;
+          if (c >= 0 && reachesComp(o, c, I))
+            continue;   // not y's in-place update (add, xor: the other operand may be the register)
           if (c == -2 && (o == BO->getOperand(yi) || [&] {   // o computed from the root itself
                 SmallPtrSet<Value *, 32> seen;
                 SmallVector<Value *, 16> work{o};
                 while (!work.empty()) {
                   Value *x = work.pop_back_val();
-                  if (x == BO->getOperand(yi))
+                  if (x == BO->getOperand(yi) || x == I)
                     return true;
                   if (seen.insert(x).second && seen.size() < 4096)
                     if (auto *J = dyn_cast<Instruction>(x))
@@ -1135,7 +1147,7 @@ public:
                 }
                 return false;
               }()))
-            return std::nullopt;
+            continue;
           return std::make_pair(yi, opc == Instruction::Add ? (int)RK_Add : opc == Instruction::Sub ? (int)RK_Sub : (int)RK_Xor);
         }
         return std::nullopt;
@@ -1145,6 +1157,8 @@ public:
         if (!intReg(S) || inLoopOf(S, r))
           return std::nullopt;
         for (unsigned yo = 1; yo <= 2; ++yo) {
+          if (notImage.count({S, yo}))
+            continue;
           auto *f = dyn_cast<Instruction>(S->getOperand(3 - yo));
           if (!f || !f->hasOneUse() || !r.body.count(f))
             continue;
@@ -1172,14 +1186,19 @@ public:
         if (a->getParent() == b2->getParent())
           return a->comesBefore(b2);
         SmallPtrSet<BasicBlock *, 16> seen;
-        SmallVector<BasicBlock *, 16> work(succ_begin(a->getParent()), succ_end(a->getParent()));
+        SmallVector<BasicBlock *, 16> work;
+        for (BasicBlock *Y : successors(a->getParent()))
+          if (const Loop *L = regionLoop(Y, r); !L || !L->contains(a->getParent()))
+            work.push_back(Y);
         while (!work.empty()) {
           BasicBlock *X = work.pop_back_val();
           if (!r.blocks.count(X) || !seen.insert(X).second)
             continue;
           if (X == b2->getParent())
             return true;
-          work.append(succ_begin(X), succ_end(X));
+          for (BasicBlock *Y : successors(X))
+            if (const Loop *L = regionLoop(Y, r); !L || !L->contains(X))   // not the latch edge: one trip
+              work.push_back(Y);
         }
         return false;
       };
@@ -1203,6 +1222,11 @@ public:
             outer = false;
         if (!outer)
           continue;
+        // An update the liveness rule removes may have taken an operand as its register that a later update needed
+        // (`a += x ^ i`: x ^ i first read as an update of x): the region is classified again without it.
+        size_t nComps0 = invComps.size(), nMembers0 = invMembers.size();
+        DenseMap<Value *, unsigned> mem0 = mem;
+      redo:
         for (BasicBlock *BB : rpo)
           for (Instruction &I : *BB) {
             if (!r.body.count(&I))
@@ -1218,13 +1242,22 @@ public:
               else if (int a = chainOf(S->getTrueValue(), r, false); a >= 0 && a == chainOf(S->getFalseValue(), r, false))
                 y = S->getTrueValue();
             } else if (auto *P = dyn_cast<PHINode>(&I)) {
+              const Loop *HL = regionLoop(P->getParent(), r);
               if (!inLoopOf(P, r) && P->getNumIncomingValues()) {
-                int a = chainOf(P->getIncomingValue(0), r, false);
-                for (Value *in : P->incoming_values())
-                  if (a < 0 || chainOf(in, r, false) != a)
-                    a = -1;
-                if (a >= 0)
-                  y = P->getIncomingValue(0);
+                int a = -3;
+                for (unsigned k2 = 0; k2 < P->getNumIncomingValues(); ++k2) {
+                  if (HL && HL->contains(P->getIncomingBlock(k2)))
+                    continue;   // a latch incoming: checked below
+                  int c2 = chainOf(P->getIncomingValue(k2), r, false);
+                  if (c2 == -2 && a == -3)
+                    c2 = chainOf(P->getIncomingValue(k2), r, true);
+                  a = a == -3 || a == c2 ? c2 : -1;
+                  if (a < 0)
+                    break;
+                  y = P->getIncomingValue(k2);
+                }
+                if (a < 0)
+                  y = nullptr;
               }
             } else if (auto *CB = dyn_cast<CallInst>(&I)) {
               const Function *G = CB->getCalledFunction();
@@ -1250,6 +1283,34 @@ public:
             mem[&I] = c;
             invMembers.push_back({WeakTrackingVH(&I), (unsigned)c, k, op, yIdx, fyIdx});
           }
+        SmallVector<std::pair<Instruction *, unsigned>, 4> removedUpd;
+        // A chain value whose chain operand is not (a header phi whose latch incoming is no update of it) is none
+        for (bool changed = true; changed;) {
+          changed = false;
+          for (size_t i = 0; i < invMembers.size(); ++i) {
+            InvMember &m = invMembers[i];
+            auto *I = dyn_cast_or_null<Instruction>(&*m.v);
+            if (m.kind == MRoot || !I || !r.body.count(I))
+              continue;
+            auto ok = [&](Value *x) { auto it = mem.find(x); return it != mem.end() && it->second == m.comp; };
+            bool good = true;
+            if (m.kind == MUpd || m.kind == MSel)
+              good = ok(I->getOperand(m.yIdx));
+            else if (m.kind == MRot)
+              good = ok(cast<CallInst>(I)->getArgOperand(0));
+            else if (auto *P = dyn_cast<PHINode>(I))
+              good = llvm::all_of(P->incoming_values(), ok);
+            else if (auto *S = dyn_cast<SelectInst>(I))
+              good = ok(S->getTrueValue()) && ok(S->getFalseValue());
+            if (!good) {
+              if (m.kind == MUpd || m.kind == MSel)
+                removedUpd.push_back({I, m.yIdx});
+              mem.erase(I);
+              invMembers.erase(invMembers.begin() + i--);
+              changed = true;
+            }
+          }
+        }
         // An image is the register from there on: it reaches the region's end (a reader after it, or a later image or
         // merge of the same register). A sum only the region reads (`if (x + z > 3)`) is a value made in the region.
         // shortcut: a register image no one reads after the end (rule 17's R2: `rem -= w; if (rem > 3) ...`, rem dead
@@ -1269,15 +1330,29 @@ public:
                 live = true;
             }
             if (!live) {
+              if (m.kind == MUpd || m.kind == MSel)
+                removedUpd.push_back({I, m.yIdx});
               mem.erase(I);
               invMembers.erase(invMembers.begin() + i--);
               changed = true;
             }
           }
         }
+        if (!removedUpd.empty()) {
+          notImage.insert(removedUpd.begin(), removedUpd.end());
+          invComps.resize(nComps0);
+          invMembers.resize(nMembers0);
+          mem = mem0;
+          goto redo;
+        }
         for (const InvMember &m : invMembers)
           if (m.kind == MUpd || m.kind == MSel)
-            invComps[m.comp].updated = true;
+            if (auto *I = dyn_cast_or_null<Instruction>(&*m.v); I && r.body.count(I)) {
+              invComps[m.comp].updated = true;
+            }
+        for (InvComp &c : invComps)
+          if (c.F == &F)
+            c.active[0] = llvm::any_of(ArrayRef<int32_t>(c.active).drop_front(), [](int32_t v) { return v != 0; });
       }
       // each region's registers: the chains with an update inside it
       for (size_t i = 0; i < regs.size(); ++i)
@@ -1286,6 +1361,11 @@ public:
             if (auto *I = dyn_cast_or_null<Instruction>(&*m.v); I && regs[i].body.count(I))
               if (!llvm::is_contained(invRegions[rid[i]].comps, m.comp))
                 invRegions[rid[i]].comps.push_back(m.comp);
+      // the program's own values in its regions: applyRegions recomputes only these after an end (the stages between add
+      // their own values to the regions, the rule 2 shadows' phis among them, which are no program values)
+      for (R &r : regs)
+        for (Instruction *I : r.body)
+          invProgram.push_back(WeakTrackingVH(I));
     }
   }
 
@@ -1295,6 +1375,10 @@ public:
       return;
     FunctionCallee rroot = hook("__cqo_rroot", Void, {Ptr, I32, I32});
     FunctionCallee rend = hook("__cqo_rend", I32, {});
+    FunctionCallee rjb = hook("__cqo_rjb", Ptr, {});
+    FunctionCallee sjmp = hook("_setjmp", I32, {Ptr});
+    if (auto *SJ = dyn_cast<Function>(sjmp.getCallee()))
+      SJ->addFnAttr(Attribute::ReturnsTwice);
     FunctionCallee rupd = hook("__cqo_rupd", Void, {Ptr, I32, I64, I64, I64, I32});
     FunctionCallee rcell = hook("__cqo_rcell", Void, {Ptr, I64, Ptr, I32, I64, I32});
     auto i64 = [&](IRBuilder<> &B, Value *v) { return B.CreateZExtOrTrunc(v, I64); };
@@ -1391,11 +1475,15 @@ public:
 
       // 1. a value made in a region from a register and read after its end: its cone recomputed at the reader
       DenseMap<Value *, bool> reachMemo;
+      DenseSet<Value *> program;
+      for (const WeakTrackingVH &v : invProgram)
+        if (v)
+          program.insert(&*v);
       std::function<bool(Value *, int)> reaches = [&](Value *V, int ri) -> bool {
         if (mem.count(V))
           return true;
         auto *I = dyn_cast<Instruction>(V);
-        if (!I || !body[ri].count(I))
+        if (!I || !body[ri].count(I) || !program.count(I))
           return false;
         auto it = reachMemo.find(V);
         if (it != reachMemo.end())
@@ -1426,9 +1514,10 @@ public:
                     isa<GetElementPtrInst>(I) || isa<FreezeInst>(I) || isa<UnaryOperator>(I) ||
                     isa<ExtractValueInst>(I) || isa<InsertValueInst>(I) ||
                     (CB && CB->getCalledFunction() && CB->getCalledFunction()->getName().starts_with("__cqo_fpto"));
-        if (!pure)
+        if (!pure) {
           unimplemented("a value a cq_invert region makes from a register and that is read after the region's end, "
-                        "computed through this instruction (CR rule 17: recomputed after the end)", I);
+                        "computed through this instruction (CR rule 17: recomputed after the end), in " + F->getName(), I);
+        }
         Instruction *K = I->clone();
         for (unsigned i = 0; i < K->getNumOperands(); ++i)
           K->setOperand(i, recompute(I->getOperand(i), ri, B));
@@ -1518,6 +1607,15 @@ public:
                                          perSpec(B, *F, invComps[c].active)});
           }
         BasicBlock *H = SplitBlock(after->getParent(), after->getNextNode());
+        {   // M2b: a K cut inside a run that is not the region's own comes back here (cqo_rt.c ri_cut)
+          IRBuilder<> HB(&*H->getFirstInsertionPt());
+          CallInst *sj = HB.CreateCall(sjmp, {HB.CreateCall(rjb, {})});
+          sj->addFnAttr(Attribute::ReturnsTwice);
+          // a cut run leaves the trip counters of the region's loops where the cut was: each run starts them at 0
+          for (auto &[LH, cnt] : tripCounters)
+            if (cnt->getFunction() == F && !LH->empty() && body[i].count(&LH->front()))
+              HB.CreateStore(HB.getInt64(0), cnt);
+        }
         IRBuilder<> B(es);
         Value *again = B.CreateICmpNE(B.CreateCall(rend, {}), B.getInt32(0));
         BasicBlock *Pre = es->getParent();
@@ -3943,6 +4041,7 @@ public:
       }
       BasicBlock *H = L->getHeader();
       headers.push_back({H, cnt});
+      tripCounters.push_back({H, cnt});
       const std::vector<int32_t> *kq = nullptr;
       if (KI.on) {
         auto q = KI.qexit.find(H);

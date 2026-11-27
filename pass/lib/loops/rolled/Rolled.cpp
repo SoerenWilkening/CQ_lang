@@ -952,6 +952,38 @@ bool readAfterInvertEnd(const Loop &top, const Value *v) {
   return false;
 }
 
+bool readBeforeInvertEnd(const Loop &top, const Value *v) {
+  const Function *F = top.getHeader()->getParent();
+  if (!isa<Instruction>(v) || cast<Instruction>(v)->getFunction() != F)
+    return false;
+  SmallVector<const Instruction *, 2> ends;
+  for (const BasicBlock &b : *F)
+    for (const Instruction &I : b)
+      if (auto *c = dyn_cast<CallInst>(&I))
+        if (const Function *g = c->getCalledFunction(); g && g->getName() == "__cq_invert_end" &&
+                                                         isPotentiallyReachable(&top.getHeader()->front(), c))
+          ends.push_back(c);
+  SmallPtrSet<BasicBlock *, 1> excl{top.getHeader()};
+  auto after = [&](const Instruction *u) {
+    return any_of(ends, [&](const Instruction *e) { return e != u && isPotentiallyReachable(e, u, &excl); });
+  };
+  SmallVector<const Value *, 4> work{v};
+  SmallPtrSet<const Value *, 8> seen{v};
+  while (!work.empty()) {
+    const Value *x = work.pop_back_val();
+    for (const User *u : x->users()) {
+      auto *ui = dyn_cast<Instruction>(u);
+      if (!ui || ui->getFunction() != F || top.contains(ui) || after(ui))
+        continue;
+      if (!isa<PHINode>(ui))
+        return true;
+      if (seen.insert(ui).second)
+        work.push_back(ui);
+    }
+  }
+  return false;
+}
+
 bool cleanedAfter(const Loop &top, const Value *v) {
   if (!isa<Instruction>(v))
     return false;
@@ -1019,7 +1051,8 @@ Region::ExitWiring Region::wireExits(unsigned seedScope, ArrayRef<std::pair<cons
                                      function_ref<bool(const Value *)> scopedOf,
                                      function_ref<void(const Value *, Operand)> put,
                                      function_ref<bool(const Value *)> perTripCopy,
-                                     function_ref<bool(const Value *)> afterEnd) {
+                                     function_ref<bool(const Value *)> afterEnd,
+                                     function_ref<bool(const Value *)> beforeEnd) {
   std::vector<unsigned> scs{seedScope};
   for (const Seg &sg : segs)
     scs.push_back(sg.scope);
@@ -1079,6 +1112,18 @@ Region::ExitWiring Region::wireExits(unsigned seedScope, ArrayRef<std::pair<cons
     // reverses into itself, as the spine uncomputes a region-made rail before the end: resolveRegionMade). A value read after
     // the end is never read in place (the deferred reverse would follow that reader past the end): it is copied out and the
     // copy is kept (no reverse un-copies it).
+    // cq-ebdl7 (CR rule 17): one also read inside the region after the loop is read there in place (the reverse waits for
+    // that reader, before the end); its kept copy is made right before the end (Dispatch), where the backend's replay, which
+    // runs the region's readers before the gates made after them, has the value on the rail.
+    if (afterEnd && afterEnd(v) && beforeEnd && beforeEnd(v) && !spine::shared(ctx).regions.empty() &&
+        ownedH.count(op.v) && !perTrip) {
+      put(v, op);
+      RailId x = U.idOf(op.v);
+      if (!is_contained(exits, x))
+        exits.push_back(x);
+      spine::shared(ctx).regions.back().copyAtEnd.push_back(v);
+      continue;
+    }
     if (afterEnd && afterEnd(v)) {
       kept.insert(oi);
       copied.push_back(oi);

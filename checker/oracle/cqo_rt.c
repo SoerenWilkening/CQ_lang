@@ -919,12 +919,15 @@ typedef struct {
     size_t evfl;              /* the first run's updates before its last flush point */
     int childfl;              /* a nested region held a flush point */
     const char *fail;
+    int jbset;                /* the region's header set jb (__cqo_rjb): a K cut inside it ends only the run */
+    jmp_buf jb;
     ri_reg reg[RI_REGS];
     ri_cell cell[RI_CELLS];
     long reach[MAXSKEY];      /* the theta reaches at the begin */
     int nmk;                  /* measure sites reached this run */
     unsigned char mk[1024];   /* their kinds in the first run (rule 2's collapse is decided there, not put back) */
 } ri_inst;
+static void ri_kstate(void *I, int save); /* the cutoff and activation records (after their definitions, below) */
 static ri_inst *ri;           /* RI_MAX of them, off __DATA (ri_depth, in __DATA, is put back per sample) */
 static char *ri_tbuf;
 static size_t ri_tb_n;
@@ -1013,7 +1016,9 @@ static void ri_push(uintptr_t sp) {
     I->nrot = n_rotations, I->nmeas = n_measured;
     I->nreg = I->ncell = 0, I->nmk = 0, I->nfl = 0, I->ofl = 0, I->evfl = 0, I->childfl = 0, I->fail = 0;
     for (int i = 0; i < nskeys; ++i) I->reach[i] = skeys[i].reach;
+    I->jbset = 0;
     ++ri_depth;
+    ri_kstate(I, 1);
 }
 
 static ri_reg *ri_findreg(ri_inst *I, const void *slot) {
@@ -1117,6 +1122,70 @@ static void ri_die(ri_inst *I, const char *why) {
     _exit(95);
 }
 
+/* The next start: s with this run's updates undone, last first. 1 when it is the start of this run. */
+static int ri_guess(ri_inst *I) {
+    uint64_t g[RI_REGS + RI_CELLS];
+    for (int i = 0; i < I->nreg; ++i) g[i] = I->reg[i].g, I->reg[i].g = I->reg[i].s;
+    for (int i = 0; i < I->ncell; ++i) g[RI_REGS + i] = I->cell[i].g, I->cell[i].g = I->cell[i].s;
+    for (size_t k = ri_ev_n; k-- > I->ev0;) {
+        ri_ev *e = &ri_evs[k];
+        if (e->who >= 0) {
+            ri_reg *r = &I->reg[e->who];
+            r->g = ri_inv(e->kind, r->g, e->o) & ri_mask(r->bits);
+        } else {
+            ri_cell *c = &I->cell[-1 - e->who];
+            c->g = ri_inv(e->kind, c->g, e->o) & ri_mask(c->n * 8);
+        }
+    }
+    int same = 1;
+    for (int i = 0; i < I->nreg; ++i) same &= g[i] == I->reg[i].g;
+    for (int i = 0; i < I->ncell; ++i) same &= g[RI_REGS + i] == I->cell[i].g;
+    return same;
+}
+
+/* Put the run's effects back; the region runs again from its header, from the guess ri_guess made. */
+static void ri_again(ri_inst *I) {
+    ri_rewind(I->ul0, I->sp);
+    /* shortcut: a run that frees a block allocated before the region leaves the heap table reordered; put back as is */
+    if (in_arena(I->arena0) || I->arena0 == arena_base) {
+        if (arena_top > I->arena0) memset(I->arena0, 0, (size_t)(arena_top - I->arena0));
+        arena_top = I->arena0;
+    }
+    if (heap_objs.n > I->heap0) heap_objs.n = I->heap0;
+    ri_tb_n = I->tb0;
+    ri_ev_n = I->ev0;
+    n_rotations = I->nrot, n_measured = I->nmeas;
+    for (int i = 0; i < nskeys; ++i) skeys[i].reach = I->reach[i];
+    ri_kstate(I, 0);
+    if (I->out0 >= 0 && ftruncate(1, I->out0) == 0) lseek(1, I->out0, SEEK_SET);
+    I->round++;
+    I->nfl = 0, I->childfl = 0, I->nmk = 0;
+    if (I->ofl == 0) ri_start(I);
+}
+
+/* OracleInstr.cpp applyRegions: at the region's header, each run: the run's K cut (kcap) comes back here. */
+void *__cqo_rjb(void) {
+    if (!ri_depth) return 0;
+    ri[ri_depth - 1].jbset = 1;
+    return &ri[ri_depth - 1].jb;
+}
+
+/* CR rule 14 inside a region (M2b): a K-loop's cut ends the run, not the sample, unless the run is the region's own: the
+ * next start comes from the updates the run made before the cut, and a cut run whose guess is its own start (the run
+ * from F^-1(s) itself cut, as the circuit's K trips are) keeps the cut: the sample ends there as anywhere. 1: run again. */
+static int ri_cut(void) {
+    if (!ri_depth) return 0;
+    ri_inst *I = &ri[ri_depth - 1];
+    if (!I->jbset) return 0;
+    if (I->fail) ri_die(I, 0);
+    if (I->round == 0) I->ofl = I->nfl;
+    if (ri_guess(I)) return 0;
+    if (I->round + 1 >= RI_ROUNDS)
+        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
+    ri_again(I);
+    return 1;
+}
+
 /* OracleInstr.cpp invertRegions: right before the end's site of a region that can run again. 1: run it again, from right
  * after its begin's site. */
 int32_t __cqo_rend(void) {
@@ -1135,35 +1204,8 @@ int32_t __cqo_rend(void) {
     if (I->childfl) ri_die(I, "unimplemented: a flush point inside a nested region of a cq_invert region that runs again");
     if (I->round + 1 >= RI_ROUNDS)
         ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
-    /* the next start: s with this run's updates undone, last first */
-    for (int i = 0; i < I->nreg; ++i) I->reg[i].g = I->reg[i].s;
-    for (int i = 0; i < I->ncell; ++i) I->cell[i].g = I->cell[i].s;
-    for (size_t k = ri_ev_n; k-- > I->ev0;) {
-        ri_ev *e = &ri_evs[k];
-        if (e->who >= 0) {
-            ri_reg *r = &I->reg[e->who];
-            r->g = ri_inv(e->kind, r->g, e->o) & ri_mask(r->bits);
-        } else {
-            ri_cell *c = &I->cell[-1 - e->who];
-            c->g = ri_inv(e->kind, c->g, e->o) & ri_mask(c->n * 8);
-        }
-    }
-    /* put the run's effects back and run the region again */
-    ri_rewind(I->ul0, I->sp);
-    /* shortcut: a run that frees a block allocated before the region leaves the heap table reordered; put back as is */
-    if (in_arena(I->arena0) || I->arena0 == arena_base) {
-        if (arena_top > I->arena0) memset(I->arena0, 0, (size_t)(arena_top - I->arena0));
-        arena_top = I->arena0;
-    }
-    if (heap_objs.n > I->heap0) heap_objs.n = I->heap0;
-    ri_tb_n = I->tb0;
-    ri_ev_n = I->ev0;
-    n_rotations = I->nrot, n_measured = I->nmeas;
-    for (int i = 0; i < nskeys; ++i) skeys[i].reach = I->reach[i];
-    if (I->out0 >= 0 && ftruncate(1, I->out0) == 0) lseek(1, I->out0, SEEK_SET);
-    I->round++;
-    I->nfl = 0, I->childfl = 0, I->nmk = 0;
-    if (I->ofl == 0) ri_start(I);
+    ri_guess(I);
+    ri_again(I);
     return 1;
 }
 
@@ -1406,10 +1448,12 @@ static void kcap(const char *id, long long K, uint64_t path) {
         ctor_cap.id = id, ctor_cap.K = K, ctor_cap.path = path, ctor_cap.set = 1;
         longjmp(ctors_jb, 1);
     }
+    if (ri_cut()) _longjmp(ri[ri_depth - 1].jb, 1);
     kloop_record(id, K, 1, path);
     note("cap %s", id);
     _exit(0);
 }
+
 
 void __cqo_trip(const char *loop, int64_t n, int32_t kq) {
     char l[300], line[400];
@@ -1511,6 +1555,36 @@ void __cqo_act_enter(const char *fn, int32_t on, int64_t K) {
 
 void __cqo_act_leave(const char *fn, int32_t on) {
     if (on) --*act_count(fn);
+}
+
+/* The cutoff state a run of a cq_invert region changes and its next run must start from again (ri_again): the activation
+ * counts, the open recursion records, the depth counters, the received K, the stack objects, the trip-mode records. */
+typedef struct {
+    int nacts, nrecs, nactc, ntseen;
+    size_t stack_n, ssv_n;
+    uint64_t act_path;
+    int64_t k_recv;
+    long actn[MAXACT];
+    long long actd[MAXACTFN];
+} ri_kst;
+static ri_kst *ri_ks;   /* RI_MAX, off __DATA */
+static void ri_kstate(void *Iv, int save) {
+    if (!ri_ks) {
+        ri_ks = mmap(0, RI_MAX * sizeof *ri_ks, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (ri_ks == MAP_FAILED) { note("internal mmap"); _exit(95); }
+    }
+    ri_kst *k = &ri_ks[(ri_inst *)Iv - ri];
+    if (save) {
+        k->nacts = nacts, k->nrecs = nrecs, k->nactc = nactc, k->ntseen = ntseen;
+        k->stack_n = stack_objs.n, k->ssv_n = ssv_n, k->act_path = act_path, k->k_recv = k_recv;
+        for (int i = 0; i < nacts; ++i) k->actn[i] = acts[i].n;
+        for (int i = 0; i < nactc; ++i) k->actd[i] = actc[i].d;
+    } else {
+        nacts = k->nacts, nrecs = k->nrecs, nactc = k->nactc, ntseen = k->ntseen;
+        stack_objs.n = k->stack_n, ssv_n = k->ssv_n, act_path = k->act_path, k_recv = k->k_recv;
+        for (int i = 0; i < nacts; ++i) acts[i].n = k->actn[i];
+        for (int i = 0; i < nactc; ++i) actc[i].d = k->actd[i];
+    }
 }
 
 /* An indirect call (rule 19). K is the K of the caller's enclosing function, read by the table clone and what it calls by
