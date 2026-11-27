@@ -4821,7 +4821,7 @@ SmallVector<Value *, 8> Uncompute::resolveRegionMade(Instruction *end, function_
   return out;
 }
 
-SmallVector<Value *, 8> Uncompute::resolveSegment(Instruction *at, function_ref<bool(Value *)> keep) {
+SmallVector<Value *, 8> Uncompute::resolveSegment(Instruction *at, function_ref<bool(Value *)> keep, bool freeze) {
   Impl &I = *impl;
   if (I.invertStart.empty() || !at || !at->getParent())
     return {};
@@ -4833,6 +4833,10 @@ SmallVector<Value *, 8> Uncompute::resolveSegment(Instruction *at, function_ref<
     return keep(h) || it == I.byHandle.end() || I.defBlock(it->second) != at->getParent();
   };
   SmallVector<Value *, 8> out = resolveRegionMade(at, local);
+  if (!freeze) {
+    I.invertStart.back() = RailId(I.rails.size());
+    return out;
+  }
   // A rail still pending here was computed forward (before the flush): its item follows the end, forward too.
   DenseMap<RailId, SmallPtrSet<Instruction *, 8>> &s = I.invertFrozen.back();
   for (RailId g = I.liveFrom(0); g < I.rails.size(); g = I.liveFrom(g + 1))

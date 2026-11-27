@@ -274,7 +274,7 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
     if (sh.ruleSixOrigin[i].ctx == &ctx && cleaned(railOf(sh.ruleSixOrigin[i])))
       had.push_back(i);
   SmallVector<Value *, 8> resolved =
-      at ? ctx.unc().resolveSegment(endCall, keep) : ctx.unc().resolveRegionMade(endCall, keep);
+      at ? ctx.unc().resolveSegment(endCall, keep, !ctx.loopUnit()) : ctx.unc().resolveRegionMade(endCall, keep);
   SmallVector<Shared::PendingSix, 8> lost;
   for (size_t i : had) {
     const Shared::PendingSix &e = sh.ruleSixOrigin[i];
@@ -674,9 +674,11 @@ void dispatch(LoweringContext &ctx, Instruction &I) {
   IRBuilder<> &B = ctx.B();
   BasicBlock *bb = B.GetInsertBlock();
   Instruction *prev = B.GetInsertPoint() == bb->begin() ? nullptr : &*std::prev(B.GetInsertPoint());
-  // CR rule 17: a flush point inside a region outside every loop (M1; a loop's trip keeps its own placement).
+  // CR rule 17: a flush point inside a region, outside loops or in a classically bounded loop's trip (cq-r17 M2: its rails
+  // made in the trip's block before the point and read after it are undone before it and made again after it). A trip
+  // under a trip predicate (a K-loop, case 3) keeps its own placement (owed).
   auto *marker = dyn_cast<CallBase>(&I);
-  bool segment = ctx.unc().invertOpen() && !shared(ctx).tripFlag && !ctx.loopUnit() &&
+  bool segment = ctx.unc().invertOpen() && !shared(ctx).tripFlag &&
                  !(marker && (calls::classify(*marker, ctx.T, ctx.S) == calls::Class::InvertBegin ||
                               calls::classify(*marker, ctx.T, ctx.S) == calls::Class::InvertEnd));
   RailId limit = segment ? ctx.unc().railCount() : 0;

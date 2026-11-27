@@ -156,8 +156,10 @@ public:
   // before `at` as resolveRegionMade places them before the end; returns their handles (a reader after `at`
   // recomputes them). Every rail still pending is then held until the region's end, as at its begin, and the
   // segment after `at` starts. Nothing when no region is open.
+  // freeze == false (a flush point in a classically bounded loop's trip, cq-r17 M2): the pending rails are not held to the
+  // end; the loop undoes its trip's rails as anywhere.
   llvm::SmallVector<llvm::Value *, 8> resolveSegment(llvm::Instruction *at,
-                                                     llvm::function_ref<bool(llvm::Value *)> keep);
+                                                     llvm::function_ref<bool(llvm::Value *)> keep, bool freeze = true);
   // The number of rails recorded so far (a rail made later has an id at least this).
   RailId railCount() const;
   // CR rule 17 (owner 2026-11-26): is the rail a register of the innermost open region (recorded before its begin)?
