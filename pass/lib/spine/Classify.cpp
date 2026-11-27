@@ -555,8 +555,8 @@ Case classify(const Loop &L, const TaintInfo &T, const Specialization &S) {
     } else if (isa<SwitchInst>(t) || isa<IndirectBrInst>(t)) {   // rule 13: a computed goto is a switch
       if (quantumTerm(X) || internal)
         anyQuantum = true;
-      else
-        classicalBound = true;
+      else if (exitCountKnown(*L.getHeader(), *X))
+        classicalBound = true;   // cq-z3i0b: as a branch (cq-z6q1); a switch on an invariant bounds nothing
     } else {
       // An exit through a return or noreturn call inside the loop body.
       if (internal)

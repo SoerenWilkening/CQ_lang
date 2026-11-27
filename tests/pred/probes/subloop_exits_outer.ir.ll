@@ -5,6 +5,8 @@
 ; its own, and the join after them takes each edge's exit value (cq.which). Reduced from TinyEMU main's getopt loop
 ; (the outer loop given a bound, the quantum test a shifted register so that every input ends). Before:
 ; only the switch's last arm exit was walked, and !%cq.which was read where it was not minted (pred's joinAbove).
+; cq-z3i0b: the switch tests the invariant n, so it bounds nothing (no SCEV exit count, as for a branch, cq-z6q1): the
+; inner loop is a K-loop with the switch a classical conjunct, cut after K trips. Before: case 3 with an unbounded trip.
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx16.0.0"
 
