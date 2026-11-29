@@ -896,7 +896,11 @@ void rotate(LoweringContext &ctx, const CallInst &T, Value *h, Type *U, Value *c
   ctx.emitCore(spec, args);
 }
 
+// Rule 5 (owner 2026-11-29, cq-eo3vg): at a classical address the swaps take no control. The cell is one fixed cell and
+// every step between them is the identity on h where c is 0, so swap; steps; swap is the steps on the cell under c.
 CallInst *swapCell(LoweringContext &ctx, Type *U, Operand addr, Value *h, Value *c) {
+  if (!addr.handle)
+    c = nullptr;
   abi::CoreSpec spec{abi::Core::QramSwap, railTypeOf(U), /*ctl=*/c != nullptr, /*hl=*/!addr.handle};
   SmallVector<Value *, 4> args;
   if (c)
@@ -928,6 +932,10 @@ void emitSteps(LoweringContext &ctx, const Form &F, unsigned from, unsigned to, 
     if (o.handle)
       ctx.unc().noteUse(ctx.unc().idOf(o.v), in);
   };
+  // The control is read up to the second swap, uncontrolled at a classical address too: no bus access (a load copy's
+  // _unc that the control reads, say of this same cell) lies between the swaps.
+  if (c && ctx.unc().recorded(c))
+    read(Operand{c, true});
   auto readUpdate = [&](const Update &u) {
     if (u.op && u.z)
       read(zOperand(ctx, u.z, F.U));

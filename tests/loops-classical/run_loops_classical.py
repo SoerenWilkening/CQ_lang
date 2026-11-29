@@ -207,6 +207,11 @@ C3_TAIL = ["ct_skip"]
 # cq-vvjel (CR rule 14 case 1): a classical switch with gotos between cases and -O1's unreachable default in the trip.
 SWITCH_DEAD_PROBE = PROBES / "switch_dead.O1.ll"
 SWITCH_DEAD = ["sd_goto"]
+# cq-zmsl2 (CR rule 6 in a classically bounded loop, rules 14, 17; owner 2026-11-29): each update of a carried register in
+# a trip is the in-place gate on the carried rail (these core gates in the body, no add/sub template of the register).
+R6INPLACE_PROBE = PROBES / "r6_inplace.O1.ll"
+R6INPLACE = {"ip_one": [r"@cqrt_add_i8\("], "ip_chain": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\("],
+             "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("]}
 ENTRIES = ["p_acc", "p_brk", "p_nest", "p_mod", "p_nb", "p_horner", "p_arm", "p_phase", "p_cjoin", "p_tphase", "p_bwb", "p_g2"]
 ENTRY_LIMIT = 180   # cq-1dx6: an entry with no verdict by then is a reported failure, not a silent hang
 JOBS = min(int(os.environ.get("CQCHECK_JOBS", "2")), 4)
@@ -242,6 +247,10 @@ def check_probe(a, probe: Path, entries, out: Path) -> int:
             nbr = len(re.findall(r"^  br i1 ", b, re.M))
             if nbr < KNEST_CBR_BR[e] or re.search(r"@cqrt_alloc_i1\(i1 %", b):
                 why.append(f"{nbr} conditional br or a seed of a classical i1: the classical branch is seeded (rule 8)")
+        if probe == R6INPLACE_PROBE:
+            why += [f"no {g}" for g in R6INPLACE[e] if not re.search(g, b)]
+            if re.search(r"@cq_template_(add|sub)_i8\(", b):
+                why.append("an add/sub template of the register: the update is not the in-place gate (rule 6)")
         if probe == EXIT_ARM_PROBE and e in LOOP_IN:
             fn, kloop = LOOP_IN[e]
             lb = body(text, fn)
@@ -304,13 +313,13 @@ def main() -> int:
     ap.add_argument("--plugin", required=True)
     ap.add_argument("--opt", required=True)
     ap.add_argument("--entry", action="append", help="check only these entries of loops.O1.ll")
-    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead"],
+    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace"],
                     help="run only these probe groups (default: all)")
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "loops-classical" / "out"
     out.mkdir(parents=True, exist_ok=True)
     failures = 0
-    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead"]))
+    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace"]))
     groups = []
     if "loops" in want:
         groups.append((PROBE, a.entry or ENTRIES))
@@ -353,7 +362,8 @@ def main() -> int:
                                  ("mid_abort", MID_ABORT_PROBE, MID_ABORT),
                                  ("fall_exit", FALL_EXIT_PROBE, FALL_EXIT),
                                  ("c3_tail", C3_TAIL_PROBE, C3_TAIL),
-                                 ("switch_dead", SWITCH_DEAD_PROBE, SWITCH_DEAD)):
+                                 ("switch_dead", SWITCH_DEAD_PROBE, SWITCH_DEAD),
+                                 ("r6inplace", R6INPLACE_PROBE, list(R6INPLACE))):
         if g in want:
             groups.append((probe, entries))
     for probe, entries in groups:
