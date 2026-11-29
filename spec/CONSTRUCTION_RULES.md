@@ -536,7 +536,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       it the same way after the call. One rail may be the value rail of several kept stores.
 
    Under a quantum predicate (an arm flag, a trip predicate of rule 14, a `_ctl` clone's
-   predicate) every bus access is the `_controlled` form under that predicate; a load's `_unc`
+   predicate) every bus access is the `_controlled` form under that predicate (the in-place
+   form's swaps at a classical address excepted, below, and the load of rule 9's merge); a load's `_unc`
    takes the same control at the value it had at the load (an access made inside an X bracket
    is un-copied inside the same bracket). No bus access is hoisted or speculated. Kept rails
    are which-path copies of what the program stored or loaded; the scheduling invariant and
@@ -592,9 +593,13 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      step of the next form on the same SSA pointer (the forwarded `y` above), ends its form
      there: the reader reads a plain load taken after that swap-in, and the remaining steps
      are the next form.
-   - *Under a quantum predicate* `c` the swaps are `_controlled` under `c`, each gate is its
-     controlled form and each update the composite `c ? g(h, …) : h` (a rule-6 bijection), so
-     `h` and `y'` are `|0⟩` again on the `c = 0` branch.
+   - *Under a quantum predicate* `c` each gate is its controlled form and each update the
+     composite `c ? g(h, …) : h` (a rule-6 bijection), so every step is the identity on `h` where
+     `c = 0`. At a classical `p` the swaps take no control (`qram_swap_<W>_hl(m, p, h)`, owner
+     2026-11-29): `p` is one cell on every branch, so swap, the steps, swap is the steps on the
+     cell under `c`. At an address rail the swaps are `_controlled` under `c`, and `h` and `y'`
+     are `|0⟩` again on the `c = 0` branch. Either way `c` is read up to the second swap, so no
+     `_unc` it waits for lies between the swaps.
 
    An update of a cell that is not this shape is a plain load, the templates and a kept store;
    for `cq_theta` see rule 2. — 02, 04, 07, 20, 66, 118; 195, 198, 199, 202, 205, 206, 207.
@@ -626,8 +631,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      non-diagonal gate on `y'` or on an operand of `f` acts on a dephased register (162).
    - *In-place update (`add`, `xor`; owner 2026-11-25; `sub`, owner 2026-11-27).* When `f` is the plain
      opcode `add` or `xor`, or `sub` with `y` as operand 0 (not `sub o, y` or `sub 0, y`, which stay out of
-     place; not a select or a composite update, not the rolled-loop case below; inside a
-     `cq_invert` region rule 17 says which updates are gates, whatever reads the old
+     place; not a select or a composite update; in a rolled loop only a classical-bound loop's
+     update, below; inside a `cq_invert` region rule 17 says which updates are gates, whatever reads the old
      value later), its other operand `o` is a literal or a rail other than `y`'s, and the clean-up point is right
      after the update (no reader of the old value follows the update instruction: no SSA use and
      no `_unc` that re-reads it), then wherever the sentences above would clean and free
@@ -699,6 +704,15 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      after the image is gone, so no clean-up exists; 95, 109). A loop-invariant rail read by such
      an update in every trip is cleaned from the last trip's image on the exit edge, and kept
      on a zero-trip path (75). 05, 09, 150 (the counter), 149 (s), 27 (acc).
+     In a loop whose trip count is classical (rule 14's first case, owner 2026-11-29), each update
+     of a carried value that this clause cleans is the in-place update above wherever that
+     clause's conditions hold at the update: one core gate on the carried rail, which is the
+     same rail in every trip; nothing of it is pushed and the reverse loop never sees it. A
+     chain of several updates in one trip is one gate per update, and a reader of a value
+     between two of them reads the rail and is uncomputed before the next gate, as in
+     straight-line code. Trip 0's gate acts on the old rail named above. An update where the
+     conditions do not hold keeps the composite clean-up, which is also the only form in a loop
+     with a quantum exit or a quantum trip predicate.
    - *A memory cell.* `y = load p; y' = f(y, …); store y', p` (`g++`, `*p += x`, `s->n ^= k`) is
      rule 5's in-place form: the cell is the register, and no copy of the cell, tape slot
      or old value remains, at a classical address or an address rail alike (a load copy that
@@ -739,7 +753,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 
 9. **Value arms.** Pure arm code (templates on SSA values) is hoisted and computed unguarded into
    fresh rails. A bus access is never hoisted: it stays in its arm as the `_controlled` form under
-   the arm flag (rule 5), and a `_controlled` load's rail is `|0⟩` on the other branch. A load of a
+   the arm flag (rule 5; the in-place form's swaps at a classical address take no control), and a
+   `_controlled` load's rail is `|0⟩` on the other branch. A load at a classical address is
+   instead the uncontrolled `qram_load_<W>_hl` (its `_unc` too, owner 2026-11-29) when its copy is
+   un-copied and freed (sentence 1 of rule 5) and every reader of the copy is a template whose rail
+   is uncomputed or the select template under the load's own control with the copy's value as its
+   true arm: where the control is 0 that select takes the other arm, so nothing depends on the copy. A load of a
    host-resident object (rule 20) is classical and runs unguarded; its value is a literal. The merge
    (`phi` or `select`) is one `cq_template_select_<W>[_shape]` per distinct incoming, chained with
    the complement arm innermost, into a fresh rail; arm rails are then uncomputed. No other merge
@@ -761,7 +780,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     handles (example owed, §8). The rotated rail is frozen (never reverse-played). A flag that
     read the rotated register stays allocated.
     On a memory cell the controlled Ry is rule 5's in-place form with `ry_<W>_controlled(flag, h,
-    θ)` on the swapped-out rail, and the cell is the register. `r = c;` before a prep of a cell
+    θ)` on the swapped-out rail, between uncontrolled `_hl` swaps at a classical address and
+    `_controlled` ones at an address rail, and the cell is the register. `r = c;` before a prep of a cell
     is a kept store: its tape slot holds the displaced content, so whether anything read the
     cell in between is never asked. — 39, 66, 125, 133, 141; 120.
 
@@ -797,7 +817,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 14. **Loops.**
     - *Classical bound, quantum body*: the loop stays a classical loop. The bound is classical only
       when every value its exit test reads is; a bound loaded from the bus is a rail (rule 3) and
-      the loop is the next case. Each trip computes next values into fresh rails and pushes every
+      the loop is the next case. Each trip computes next values into fresh rails (a carried value
+      rule 6 updates in place excepted: its rail is the same in every trip) and pushes every
       trip-local rail that rule 5 does not keep (and any classical per-trip value its `_unc`s
       need that is not expressible from the trip index) on `push`; after the result is copied
       out (`alloc` + `copy`) a reverse loop pops and uncomputes each trip. A rail rule 5 keeps
@@ -831,7 +852,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       TEST (rule 8): where `C` is false the chain ends there, `a_j` is a `|0⟩` seed through a
       classical `phi` of handles and no later trip is emitted; where it is true
       `a_j = a_{j−1} & Q_j`. `do … while (c && q)` runs trip 0 whatever `c` is.
-      Every bus access of trip j is the `_controlled` form under `a_j`, except one that the
+      Every bus access of trip j is the `_controlled` form under `a_j` (an in-place form's swaps
+      at a classical address excepted, rule 5), except one that the
       exit test of trip j reads: that one is under the predicate of reaching the test, and its `_unc`
       takes the same rail: `a_{j−1}` where the test of trip j gives `a_j` (the seed or the arm flag for trip 0,
       `a_{K−1}` for the test that gives `a_K`), `a_j` in the test-at-bottom form, where the test after body j
@@ -1121,7 +1143,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     a quantum branch inside the region whose arm updates a register) the update is the select of an
     update with the predicate's flag, `y += f ? o : 0`, and the merge of `y'` with `y` at the join
     is the register's rail on both edges. In a rolled loop inside the region, a carried value whose
-    entry incoming is a register, whose trip update is such an update and whose trip predicate and
+    entry incoming is a register, whose trip update is such an update or a chain of them (one gate
+    each, a reader between two of them uncomputed before the next, rule 6) and whose trip predicate and
     operand do not read it, is updated in place on the register's rail every trip (under a quantum
     trip predicate `a_j` as `y += a_j ? o : 0`): no carried rail, no per-trip clean-up, nothing
     pushed for it, no copy-out at the loop's exit, and the repeat after the `end` (below) does not
