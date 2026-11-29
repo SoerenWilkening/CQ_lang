@@ -679,7 +679,9 @@ def _same(a: _Ev, b: _Ev, m: Dict[int, int], minv: Dict[int, int]) -> Optional[T
         return None
     if a.target is None:
         return (-1, -1)
-    if a.tclass != b.tclass:
+    # The target's value counts where the gate fires: elsewhere the gate is the identity on it (cq-eo3vg: an in-place
+    # form's h under an uncontrolled swap holds the cell where the flag is 0, a controlled swap's h holds 0).
+    if a.tclass[0] != b.tclass[0] or any(p and x != y for p, x, y in zip(a.pred, a.tclass[1], b.tclass[1])):
         return None
     if a.target in m:
         return (a.target, b.target) if m[a.target] == b.target else None
@@ -798,7 +800,7 @@ def _match_lists(ours: List[_Ev], ref: List[_Ev], regs_o: Optional[Dict[Tuple[in
         """Values per sample as classes of equality mod 2π; None when constant (a global phase)."""
         reps: List[int] = []
         ids: List[int] = []
-        for s in range(nS):
+        for s in range(len(vals)):
             for c, t in enumerate(reps):
                 if _zero_mod_2pi(vals[s] - vals[t], mg[s] + mg[t]):
                     ids.append(c)
@@ -826,10 +828,14 @@ def _match_lists(ours: List[_Ev], ref: List[_Ev], regs_o: Optional[Dict[Tuple[in
             if _diag_on_controls(ev, e if side == "o" else r):
                 for s, t in enumerate(term(ev)[0]):
                     vals[s] -= sign * t
-        cl = classes(vals, mg)
+        # only where the Ry fires (e.pred == r.pred): elsewhere it is the identity and commutes with any Δ, as in
+        # _phase_total_c (cq-eo3vg: an in-place form's h under an uncontrolled swap holds the cell where it does not)
+        idx = [s for s in range(nS) if e.pred[s]]
+        cl = classes([vals[s] for s in idx], [mg[s] for s in idx])
         if cl is None:
             return True
-        rails = {k[0] for k in _dep(cl, regs)}
+        sub = {k: tuple(v[s] for s in idx) for k, v in regs.items()}
+        rails = {k[0] for k in _dep(cl, sub)}
         return ("o", e.target) not in rails and ("r", r.target) not in rails
 
     def note(i: int, why: str) -> None:

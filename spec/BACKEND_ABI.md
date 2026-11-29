@@ -598,7 +598,10 @@ circuit.
 
   Every other store is kept for the shot: its tape slot is never released (v and c: CR rule 5).
 - **Under a quantum predicate** (an arm flag, a K-loop trip predicate) every bus access is the
-  `_controlled` form, and no bus access is hoisted or speculated (CR rule 9).
+  `_controlled` form, except the in-place form's two swaps at a classical address, which take no
+  control (only the gate between them is controlled), and a load at a classical address that only
+  a merge under the same control reads (CR rule 9), and no bus access is hoisted or speculated
+  (CR rules 5, 9).
 - **Classical-valued `_unc`.** The load `_unc` precondition protects quantum state. When the
   cells, h and `addr` are classical-valued the `_unc` is a classical XOR of host bytes: if host
   code changed the cells in between, h ends in a non-zero basis value, and its release is still

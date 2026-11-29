@@ -15,6 +15,12 @@ probes/inplace.O1.ll, probes/inplace_loop.O1.ll: rule 5's in-place form, the sha
 are a kept store instead; each entry §6-equal to its C program (`--light`).
 probes/hostload.O1.ll (cq-cqt5b): rule 20 Host-resident, a constant-table load at a classical address under a quantum
 predicate is the host load (no bus access, no angle rail), reading 0 outside the object; each entry §6-equal (`--light`).
+probes/inplace_pred.O1.ll (cq-eo3vg): rule 5's in-place form under a quantum predicate: at a classical address uncontrolled
+_hl swaps around the controlled gate (a load copy of the same cell un-copied after the second swap), at an address rail
+_controlled swaps; each entry §6-equal (`--light`).
+probes/loadrelax.O1.ll (cq-eo3vg): rule 9, a bus load at a classical address under a quantum predicate that only the merge
+select under that predicate reads is the uncontrolled load (with its uncontrolled _unc); a load copy a store in the arm
+keeps stays _controlled; each entry §6-equal (`--light`).
 """
 import argparse
 import re
@@ -95,6 +101,22 @@ HOSTLOAD = {
     "hl_angle": ([r"load double, ptr %cq\.hostptr", r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 %\d+, double %"],
                  [r"@cqrt_qram_", r"qangle"]),
     "hl_oob": ([r"select i1 %cq\.hostin, ptr %\d+, ptr @__cq_zero\.i32"], [r"@cqrt_qram_"]),
+}
+# Rule 5 In-place form under a quantum predicate (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
+SWAP_HL = r"@cqrt_qram_swap_i1_hl\(i32 %\d+, i64 %\d+, i32 (%\d+)\)\n\s*call void @cqrt_ry_i1_controlled\(i32 %\d+, i32 \1, "
+INPLACE_PRED = {
+    "ipp_classical": ([SWAP_HL], [r"@cqrt_qram_swap_\w+_controlled\("]),
+    "ipp_samecell": ([SWAP_HL + r"[^\n]*\n\s*call void @cqrt_qram_swap_i1_hl\([^\n]*\n\s*call void @cqrt_qram_load_i1_hl_unc\("],
+                     [r"@cqrt_qram_swap_\w+_controlled\("]),
+    "ipp_rail": ([r"@cqrt_qram_swap_i1_controlled\(i32 %\d+, i32 %\d+, i32 %\d+, i32 (%\d+)\)\n\s*call void "
+                  r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 \1, "], [r"@cqrt_qram_swap_i1_hl\("]),
+}
+# Rule 9 (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
+LOADRELAX = {
+    "lr_all": ([r"@cqrt_qram_load_i1_hl\(i32 %\d+, i64 %\d+\)\n\s*%\d+ = call i32 @cq_template_xor_i1_hl\(",
+                r"@cqrt_qram_load_i1_hl_unc\("], [r"@cqrt_qram_load_\w+_controlled"]),
+    "lr_store": ([r"@cqrt_qram_load_i8_hl_controlled\(", r"@cqrt_qram_store_i8_hl_controlled\("],
+                 [r"@cqrt_qram_load_i8_hl\("]),
 }
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(")
 
@@ -194,19 +216,19 @@ def check_inplace(a):
     return failures
 
 
-def check_hostload(a):
+def check_hostload(a, name="hostload", table=HOSTLOAD):
     failures = 0
-    chosen = [fn for fn in HOSTLOAD if not a.entry or fn in a.entry]
+    chosen = [fn for fn in table if not a.entry or fn in a.entry]
     if not chosen:
         return 0
-    src, lowered = PROBES / "hostload.O1.ll", OUT / "hostload.lowered.ll"
+    src, lowered = PROBES / f"{name}.O1.ll", OUT / f"{name}.lowered.ll"
     e = lower(a, src, lowered)
     if e:
-        print(f"FAIL hostload: {e}")
+        print(f"FAIL {name}: {e}")
         return len(chosen)
     text = lowered.read_text()
     for fn in chosen:
-        must, mustnot = HOSTLOAD[fn]
+        must, mustnot = table[fn]
         b = body(text, fn)
         why = [] if b else ["no lowered body"]
         why += [f"no {p}" for p in must if not re.search(p, b)]
@@ -287,6 +309,8 @@ def main():
         failures += 1
     failures += check_inplace(a)
     failures += check_hostload(a)
+    failures += check_hostload(a, "inplace_pred", INPLACE_PRED)
+    failures += check_hostload(a, "loadrelax", LOADRELAX)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)
     src, lowered = PROBES / "alloc.O1.ll", OUT / "alloc.lowered.ll"

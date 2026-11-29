@@ -198,4 +198,8 @@ public:
 private:
   struct Impl; std::shared_ptr<Impl> impl;
 };
+// CR rule 9 (cq-eo3vg): rewrites each controlled _hl bus load the Uncompute items marked (a copy freed, read only by
+// uncomputed templates and the select under its own control), with all its un-copies, to the uncontrolled load; strips
+// the marks. Run once the module is built.
+void relaxLoads(llvm::Module &);
 }

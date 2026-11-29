@@ -623,9 +623,34 @@ void Unit::planRuleSix(Loop &L, Case c) {
   if (!c3 && !qp(header).isTop())
     return;
   DominatorTree &DT = spine::shared(ctx).dt(F);
+  // Rule 17 (owner 2026-11-29): a register's value at the loop entry is dead there also when its other readers lie where the
+  // loop does not reach and every value made from them dies there (a phase's compare before the region).
+  DenseSet<const BasicBlock *> reach;
+  for (SmallVector<const BasicBlock *, 16> work{header}; !work.empty();)
+    if (const BasicBlock *b = work.pop_back_val(); reach.insert(b).second)
+      work.append(succ_begin(b), succ_end(b));
+  std::function<bool(const Value *, unsigned)> diesBefore = [&](const Value *v, unsigned depth) {
+    return depth <= 16 && all_of(v->users(), [&](const User *u) {
+             auto *ui = dyn_cast<Instruction>(u);
+             return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, depth + 1));
+           });
+  };
+  auto regInitDead = [&](const Value *init, const PHINode *p) {
+    return initDead(L, init, p) || all_of(init->uses(), [&](const Use &u) {
+             auto *ui = dyn_cast<Instruction>(u.getUser());
+             if (ui == p)
+               return true;
+             if (auto *phi = dyn_cast_or_null<PHINode>(ui))   // as initDead: an incoming the loop does not reach
+               return !reach.count(phi->getIncomingBlock(u));
+             return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, 0));
+           });
+  };
   for (PHINode &p : header->phis()) {
     const bool reg = regionInit(p);
-    if (!isQ(&p) || !(p.getType()->isIntegerTy() || p.getType()->isFloatingPointTy()) || (!p.hasOneUse() && !reg))
+    // CR rule 6 (owner 2026-11-29, cq-zmsl2): in a classically bounded loop a register's chain, as a region register's, may
+    // be read in its trip by what is uncomputed there; each update is then rule 6's in-place gate (fuseInPlaceUpdates).
+    const bool rd = reg || !c3;
+    if (!isQ(&p) || !(p.getType()->isIntegerTy() || p.getType()->isFloatingPointTy()) || (!p.hasOneUse() && !rd))
       continue;
     // The next value: the last update, or it rotated in place by unconditional cq_theta calls with
     // classical angles.
@@ -638,22 +663,27 @@ void Unit::planRuleSix(Loop &L, Case c) {
       nx = CB->getArgOperand(0);
     }
     SmallVector<Instruction *, 2> ups;
+    bool extra = false;   // a chain value has a reader besides its update
     for (const Value *x = &p;;) {
-      // Rule 17 (M2a): the register's chain may have trip-local readers besides its update.
+      // Rule 17 (M2a), rule 6: the register's chain may have trip-local readers besides its update.
       const User *next = nullptr;
       for (const User *u : x->users()) {
         auto *ui = dyn_cast<Instruction>(u);
-        if (reg && ui && L.contains(ui) && !(isa<BinaryOperator>(ui) && bijectiveIn(*ui, x) && isQ(ui)))
+        if (rd && ui && L.contains(ui) && !((!reg || isa<BinaryOperator>(ui)) && bijectiveIn(*ui, x) && isQ(ui))) {
+          extra = true;
           continue;
-        if (reg && ui && !L.contains(ui))
+        }
+        if (rd && ui && !L.contains(ui)) {
+          extra |= x != nx;
           continue;   // a reader after the loop: checked below
+        }
         if (next) {
           next = nullptr;
           break;
         }
         next = u;
       }
-      if (!reg && !x->hasOneUse())
+      if (!rd && !x->hasOneUse())
         next = nullptr;
       if (!next) {
         ok = false;
@@ -686,14 +716,14 @@ void Unit::planRuleSix(Loop &L, Case c) {
       rotated = true;
       nx = CB->getArgOperand(0);
     }
-    if (!ok || (c3 && rotated))
+    if (!ok || (c3 && rotated) || (!reg && extra && rotated))
       continue;
     chain.push_back(U);
     // Nothing else in the loop reads the chain (the clean-up of the next trip frees it); a reader after
     // the loop reads the final rail. Rule 17 (M2a): a register's chain may be read in its trip by what is uncomputed
     // there; an old trip value read after the loop, or a reader read across trips, keeps today's lowering (owed).
     bool cross = false, carriedOld = false;
-    if (reg)
+    if (rd)
       for (const User *usr : p.users())
         if (auto *ui = dyn_cast<Instruction>(usr); ui && !is_contained(ups, ui) && (!L.contains(ui) || !tripLocal(ui, 0))) {
           cross = true;
@@ -701,21 +731,26 @@ void Unit::planRuleSix(Loop &L, Case c) {
           // the register's chain, so its update is no in-place form (rule 17): a value made in the region, no note.
           carriedOld |= isa<PHINode>(ui) && ui->getParent() == header;
         }
-    if (reg && carriedOld)
+    if ((reg && carriedOld) || (!reg && cross))
       continue;
-    for (const Instruction *x : chain)
+    // The chain's values: the intermediate updates (rule 6: a chain of updates, owner 2026-11-29), the rotations and U.
+    SmallVector<const Instruction *, 4> vals(ups.begin(), ups.end() - 1);
+    vals.append(chain.begin(), chain.end());
+    for (const Instruction *x : vals)
       for (const User *usr : x->users()) {
-        if (usr == &p || is_contained(chain, usr))
+        if (usr == &p || is_contained(chain, usr) || is_contained(ups, usr))
           continue;
         auto *ui = dyn_cast<Instruction>(usr);
-        if (reg && ui && L.contains(ui) && tripLocal(ui, 0))
+        if (rd && ui && L.contains(ui) && (reg || !rotated) && tripLocal(ui, 0))
           continue;
-        if (reg && ui && !L.contains(ui) && x != U)
+        if (rd && ui && !L.contains(ui) && x != U && (reg || is_contained(ups, x)))
           cross = true;
         if (!ui || L.contains(ui))
           ok = false;
       }
-    if (reg && ok && (cross || rotated || ups.size() != 1 || !initDead(L, p.getIncomingValueForBlock(pre), &p))) {
+    if (!reg && cross)
+      continue;
+    if (reg && ok && (cross || rotated || !regInitDead(p.getIncomingValueForBlock(pre), &p))) {
       noteUnbuilt("loops-classical: rule 17: a register's update in a loop of a cq_invert region whose trip value is "
                   "kept past its trip, or a chain of several updates (in place per trip owed); lowered as a value made "
                   "in the region",
@@ -2181,14 +2216,18 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
           for (unsigned i = 0; i < r->U.size(); ++i)   // the old rail and each intermediate rail of the chain
             lateR6.push_back({i ? ctx.unc().idOf(ctx.operand(r->U[i - 1]).v) : old, cast<Instruction>(o.v)});
         if (!c3) {
-          if (r->region)
-            if (auto *F = dyn_cast<CallInst>(o.v))
+          // Rules 6, 17 (owner 2026-11-29): fuseInPlaceUpdates makes each update of the chain one gate on the rail where its
+          // clean-up follows it.
+          for (unsigned k = 0; k < r->U.size(); ++k) {
+            Value *prev = k ? ctx.operand(r->U[k - 1]).v : cv.np;
+            if (auto *F = dyn_cast<CallInst>(ctx.operand(r->U[k]).v))
               for (unsigned i = 0; i < F->arg_size(); ++i)
-                if (F->getArgOperand(i) == cv.np) {   // rule 17: fuseInPlaceUpdates makes the update one gate on the rail
+                if (F->getArgOperand(i) == prev) {
                   LLVMContext &C = ctx.M.getContext();
                   F->setMetadata("cq.r6", MDNode::get(C, {ConstantAsMetadata::get(ConstantInt::get(Type::getInt32Ty(C), i))}));
                   break;
                 }
+          }
           if (!r->rotated)
             ctx.unc().setRole(ctx.unc().idOf(o.v), Role::UserRegister);
           for (unsigned i = r->U.size(); i-- > 0;) {

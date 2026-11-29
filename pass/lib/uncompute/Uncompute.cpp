@@ -2099,6 +2099,63 @@ struct Uncompute::Impl {
     return track(c);
   }
 
+  // CR rule 9 (owner 2026-11-29, cq-eo3vg): a qram_load_<W>_hl_controlled copy un-copied here and freed (not overtaken,
+  // no other record undone) whose every reader in the new IR is a template whose own rail is uncomputed, or the select
+  // template under the load's own control with the loaded value as its true arm, may be the uncontrolled load: where the
+  // control is 0 the select takes the other arm and every template on the copy is undone. The forward and each of its
+  // un-copies are marked here and rewritten by relaxLoads once the module is built; one emission that does not qualify
+  // keeps them all controlled.
+  static bool controlledHlLoad(const CallInst *fwd) {
+    const Function *F = fwd->getCalledFunction();
+    std::optional<abi::CoreSpec> s = F ? abi::parseCore(F->getName()) : std::nullopt;
+    return s && s->op == abi::Core::QramLoad && s->ctl && s->hl && !s->unc;
+  }
+  bool readersOnlyMerge(CallInst *fwd) const {
+    if (!controlledHlLoad(fwd))
+      return false;
+    Value *c = fwd->getArgOperand(0);
+    SmallVector<Value *, 8> work{fwd};
+    SmallPtrSet<Value *, 8> seen{fwd};
+    while (!work.empty()) {
+      Value *v = work.pop_back_val();
+      for (User *u : v->users()) {
+        auto *call = dyn_cast<CallInst>(u);
+        const Function *G = call ? call->getCalledFunction() : nullptr;
+        if (!G)
+          return false;
+        StringRef n = G->getName();
+        if (n == "cqrt_push" || n == "cqrt_free" || n.ends_with("_unc"))
+          continue;
+        if (!n.starts_with("cq_template_"))
+          return false;
+        if (n.starts_with("cq_template_select_")) {
+          if (call->getArgOperand(0) != c || call->getArgOperand(1) != v || call->getArgOperand(2) == v)
+            return false;
+          continue;
+        }
+        auto id = byHandle.find(call);
+        if (id == byHandle.end() || !rails[id->second].released)
+          return false;
+        if (seen.insert(call).second)
+          work.push_back(call);
+      }
+    }
+    return true;
+  }
+  void noteRelax(CallInst *fwd, CallInst *unc, bool ok) {
+    if (!controlledHlLoad(fwd))
+      return;
+    LLVMContext &C = fwd->getContext();
+    MDNode *n = fwd->getMetadata("cq.relax");
+    if (!n) {
+      n = MDNode::getDistinct(C, {});
+      fwd->setMetadata("cq.relax", n);
+    }
+    unc->setMetadata("cq.relax", n);
+    if (!ok)
+      fwd->setMetadata("cq.relax.no", n);
+  }
+
   static FunctionCallee declareFn(Module &M, StringRef name, FunctionType *FT, const Value *at) {
     if (Function *ex = M.getFunction(name)) {
       if (ex->getFunctionType() != FT)
@@ -2306,9 +2363,14 @@ struct Uncompute::Impl {
         CallInst *fwd = records[*it].forward;
         switch (info[*it].kind) {
         case RecKind::Template:
-        case RecKind::BusLoad:
           trackLike(B.CreateCall(uncOf(fwd, true, B), argsOf(fwd, fwd)), fwd);
           break;
+        case RecKind::BusLoad: {
+          CallInst *u = trackLike(B.CreateCall(uncOf(fwd, true, B), argsOf(fwd, fwd)), fwd);
+          noteRelax(fwd, u, recs.size() == 1 && !overtakenAt(fwd, B.GetInsertBlock(), B.GetInsertPoint()) &&
+                                readersOnlyMerge(fwd));
+          break;
+        }
         case RecKind::Involution:
           trackLike(B.CreateCall(fwd->getFunctionType(), fwd->getCalledOperand(), argsOf(fwd, nullptr)), fwd);
           break;
@@ -5296,4 +5358,45 @@ void Uncompute::emitMirror(unsigned s, IRBuilder<> &B) {
 } // namespace cq
 
 namespace cq {
+void relaxLoads(Module &M) {
+  for (Function &F : M) {
+    // mark -> (forwards, un-copies), in program order
+    MapVector<MDNode *, std::pair<SmallVector<CallInst *, 2>, SmallVector<CallInst *, 2>>> groups;
+    for (Instruction &I : instructions(F))
+      if (auto *c = dyn_cast<CallInst>(&I); c && c->getMetadata("cq.relax")) {
+        auto &g = groups[c->getMetadata("cq.relax")];
+        (c->getCalledFunction()->getName().ends_with("_unc") ? g.second : g.first).push_back(c);
+      }
+    for (auto &[n, g] : groups) {
+      auto &[fwds, uncs] = g;
+      bool ok = fwds.size() == 1 && !uncs.empty() && !fwds[0]->getMetadata("cq.relax.no");
+      for (CallInst *c : fwds)
+        c->setMetadata("cq.relax", nullptr), c->setMetadata("cq.relax.no", nullptr);
+      for (CallInst *c : uncs)
+        c->setMetadata("cq.relax", nullptr);
+      if (!ok)
+        continue;
+      // forward (c, m, addr) -> (m, addr); un-copy (h, c, m, addr) -> (h, m, addr)
+      auto rewrite = [&](CallInst *c, unsigned drop) {
+        Function *old = c->getCalledFunction();
+        abi::CoreSpec s = *abi::parseCore(old->getName());
+        s.ctl = false;
+        SmallVector<Value *, 4> args;
+        for (unsigned k = 0; k < c->arg_size(); ++k)
+          if (k != drop)
+            args.push_back(c->getArgOperand(k));
+        CallInst *nc = CallInst::Create(abi::declare(M, s), args, "", c->getIterator());
+        nc->setCallingConv(c->getCallingConv());
+        nc->takeName(c);
+        c->replaceAllUsesWith(nc);
+        c->eraseFromParent();
+        if (old->use_empty())
+          old->eraseFromParent();
+      };
+      for (CallInst *c : uncs)
+        rewrite(c, 1);
+      rewrite(fwds[0], 0);
+    }
+  }
+}
 } // namespace cq
