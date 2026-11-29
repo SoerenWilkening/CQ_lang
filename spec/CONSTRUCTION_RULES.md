@@ -739,7 +739,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 
 9. **Value arms.** Pure arm code (templates on SSA values) is hoisted and computed unguarded into
    fresh rails. A bus access is never hoisted: it stays in its arm as the `_controlled` form under
-   the arm flag (rule 5), and a `_controlled` load's rail is `|0⟩` on the other branch. The merge
+   the arm flag (rule 5), and a `_controlled` load's rail is `|0⟩` on the other branch. A load of a
+   host-resident object (rule 20) is classical and runs unguarded; its value is a literal. The merge
    (`phi` or `select`) is one `cq_template_select_<W>[_shape]` per distinct incoming, chained with
    the complement arm innermost, into a fresh rail; arm rails are then uncomputed. No other merge
    spelling. Nested value arms nest their selects; a conjunction flag is needed only where a
@@ -1363,14 +1364,17 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       field at its DataLayout offset. Alignment is not an operand. Union views, byte views,
       packed fields and bit-fields need no rule: each is an access of the type and at the
       address its instruction names.
-    - **Host-resident objects.** An access whose pointer operand is, through `getelementptr`s
+    - **Host-resident objects.** A load whose pointer operand is, through `getelementptr`s
       with untainted indices only, a host-resident object stays the plain LLVM instruction and
-      its load is classical, when no quantum predicate is in scope at the access (code C
-      would not run reads no host byte). An object is host-resident iff it is
-      (a) a global with `isConstant()`, whose access under a quantum predicate is the
-      `_hl_controlled` bus access (HOST cells, §2); or
+      is classical, whether or not a quantum predicate is in scope. Under a quantum predicate
+      it runs where C may not run it, so it reads `0` when the range `[p, p + S)` is not inside
+      the object: a classical in-range test from `p` and the object's extent selects between
+      `p` and a zero-initialised constant cell of the loaded type, with no branch. A store to
+      such an object stays the plain instruction when no quantum predicate is in scope at it.
+      An object is host-resident iff it is
+      (a) a global with `isConstant()`; or
       (b) an `alloca` with an untainted size whose every transitive user, through such
-      `getelementptr`s, is: a load with no quantum predicate in scope; a store THROUGH it of an untainted value with no quantum predicate in scope; a lifetime or
+      `getelementptr`s, is: a load; a store THROUGH it of an untainted value with no quantum predicate in scope; a lifetime or
       debug intrinsic; an `icmp`; or a memory intrinsic with an untainted length and no quantum
       predicate in scope that writes it (`memset` of an untainted byte, a copy from a
       host-resident source) or reads it into a host-resident destination.

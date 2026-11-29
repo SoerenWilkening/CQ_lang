@@ -121,8 +121,8 @@ bool lowerLogicalSelect(LoweringContext &ctx, SelectInst &sel) {
   return true;
 }
 
-// Rule 20: a load or store. A host-resident object with no quantum predicate in scope keeps the plain instruction;
-// every other access is the bus (rule 5). Volatile is rule 24's.
+// Rule 20: a load or store. A load of a host-resident object, and a store into one with no quantum predicate in
+// scope, keep the plain instruction; every other access is the bus (rule 5). Volatile is rule 24's.
 void lowerMemoryAccess(LoweringContext &ctx, Instruction &I) {
   if (auto *ld = dyn_cast<LoadInst>(&I)) {
     if (ld->isVolatile())
@@ -630,6 +630,8 @@ Instruction *copyClassical(LoweringContext &ctx, Instruction &I) {
     n->setOperand(i, op.v);
   }
   guardSpeculated(ctx, n);
+  if (auto *ld = dyn_cast<LoadInst>(n))
+    bus::totalizeHostLoad(ctx, I, *ld);   // rule 20
   if (!I.getName().empty())
     n->setName(I.getName());
   ctx.B().Insert(n);

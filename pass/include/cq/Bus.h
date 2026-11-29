@@ -19,7 +19,11 @@ llvm::Value *mem(LoweringContext &);
 // access at p, whose rail gets rule 20's __cq_unbound when p is reached from an inttoptr; false for any other use.
 Operand address(LoweringContext &, const llvm::Value *p, bool access = true);
 // Rule 20 (a)/(b) through TaintInfo::hostObjectOf: the access stays the plain LLVM instruction (copied classical).
+// A load does in any scope; a store only with no quantum predicate in scope.
 bool hostAccess(LoweringContext &, const llvm::Instruction &access);
+// Rule 20: `copy`, the not yet inserted classical copy of host load `orig`, under a quantum predicate reads 0 where
+// its range is not inside the object (a select of the pointer against a zero cell; nothing when that folds in range).
+void totalizeHostLoad(LoweringContext &, const llvm::Instruction &orig, llvm::LoadInst &copy);
 // Rule 20 table + rule 5 sentence 1: one qram_load_<W>[_hl][_controlled], recorded as a BusLoad (Uncompute); binds the
 // load. A _Bool cell read as i1 is ONE access at i1. Vector/aggregate: one access per lane/scalar field. `unguarded`
 // (rule 24, an observable volatile load at a classical address): no `_controlled` form, whatever predicate is in scope.

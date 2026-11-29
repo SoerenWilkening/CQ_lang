@@ -1913,11 +1913,8 @@ bool Analyzer::hostUsersOk(const AllocaInst &A) {
       if ((isa<LoadInst>(I) && cast<LoadInst>(I)->isVolatile()) || (isa<StoreInst>(I) && cast<StoreInst>(I)->isVolatile()))
         if (getLoadStorePointerOperand(I) == V && observableVolatile(V, ownTainted()))
           return false;
-      if (isa<LoadInst>(I)) {
-        if (quantumScope(I->getParent()))
-          return false;
-        continue;
-      }
+      if (isa<LoadInst>(I))
+        continue;   // a load in any scope (rule 20)
       if (auto *SI = dyn_cast<StoreInst>(I)) {
         // Rules 19, 24: a dead local's volatile store is nothing, so it demotes nothing.
         if (SI->getPointerOperand() == V && SI->isVolatile() && !observableVolatile(V, ownTainted()) && neverLoaded(V))
@@ -2003,10 +2000,9 @@ bool neverLoaded(const Value *ptr) {
 void Analyzer::transferLoad(LoadInst &LI) {
   unsigned n = lanesOf(LI.getType());
   const Value *ptr = LI.getPointerOperand();
-  // Rule 3: every load is a bus load and its result a rail, except a load of a host-resident object with no quantum
-  // predicate in scope (rule 20). An observable volatile load is a bus load whatever its object (cq-6b2i1).
-  bool host = hostObject(ptr) && !quantumScope(LI.getParent()) &&
-              !(LI.isVolatile() && observableVolatile(ptr, ownTainted()));
+  // Rule 3: every load is a bus load and its result a rail, except a load of a host-resident object, in any scope
+  // (rule 20). An observable volatile load is a bus load whatever its object (cq-6b2i1).
+  bool host = hostObject(ptr) && !(LI.isVolatile() && observableVolatile(ptr, ownTainted()));
   if (!host)
     cur->busLoad = true;
   setL(&LI, host ? Lanes(n) : allLanes(n));
