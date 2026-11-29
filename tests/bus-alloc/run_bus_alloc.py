@@ -13,6 +13,8 @@ the exact product: a rail operand keeps or_i1(umul overflow, n*s > K2); classica
 __cq_alloc call; each entry §6-equal to its C program (the full `cqcheck user`).
 probes/inplace.O1.ll, probes/inplace_loop.O1.ll: rule 5's in-place form, the shapes that stay the form and the shapes that
 are a kept store instead; each entry §6-equal to its C program (`--light`).
+probes/hostload.O1.ll (cq-cqt5b): rule 20 Host-resident, a constant-table load at a classical address under a quantum
+predicate is the host load (no bus access, no angle rail), reading 0 outside the object; each entry §6-equal (`--light`).
 """
 import argparse
 import re
@@ -86,6 +88,13 @@ INPLACE = {
     "inplace_loop": {"ip_loop_theta_out": False, "ip_loop_theta_other": False, "ip_loop_theta_measure": False,
                      "ip_loop_theta_after": False},
     "keptstore": {"ks_phi": False},       # cq-xoc4: a merge stored behind a classical branch is kept only where stored
+}
+# Rule 20 Host-resident (cq-cqt5b): entry -> (patterns that must occur, patterns that must not) in its lowered body.
+HOSTLOAD = {
+    "hl_table": ([r"load i8, ptr %cq\.hostptr", r"@cq_template_select_i8_ll\("], [r"@cqrt_qram_"]),
+    "hl_angle": ([r"load double, ptr %cq\.hostptr", r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 %\d+, double %"],
+                 [r"@cqrt_qram_", r"qangle"]),
+    "hl_oob": ([r"select i1 %cq\.hostin, ptr %\d+, ptr @__cq_zero\.i32"], [r"@cqrt_qram_"]),
 }
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(")
 
@@ -185,6 +194,32 @@ def check_inplace(a):
     return failures
 
 
+def check_hostload(a):
+    failures = 0
+    chosen = [fn for fn in HOSTLOAD if not a.entry or fn in a.entry]
+    if not chosen:
+        return 0
+    src, lowered = PROBES / "hostload.O1.ll", OUT / "hostload.lowered.ll"
+    e = lower(a, src, lowered)
+    if e:
+        print(f"FAIL hostload: {e}")
+        return len(chosen)
+    text = lowered.read_text()
+    for fn in chosen:
+        must, mustnot = HOSTLOAD[fn]
+        b = body(text, fn)
+        why = [] if b else ["no lowered body"]
+        why += [f"no {p}" for p in must if not re.search(p, b)]
+        why += [f"has {p}" for p in mustnot if re.search(p, b)]
+        c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
+                            "--entry", fn, "--light"], capture_output=True, text=True, cwd=ROOT / "checker")
+        if c.returncode or "PASS" not in c.stdout + c.stderr:
+            why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1][:400])
+        print(("FAIL " if why else "ok   ") + fn + ("" if not why else ": " + "; ".join(why)))
+        failures += bool(why)
+    return failures
+
+
 def check_nobuiltin(a):
     failures = 0
     chosen = [fn for fn in NOBUILTIN if not a.entry or fn in a.entry]
@@ -251,6 +286,7 @@ def main():
         print("FAIL k2: " + why)
         failures += 1
     failures += check_inplace(a)
+    failures += check_hostload(a)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)
     src, lowered = PROBES / "alloc.O1.ll", OUT / "alloc.lowered.ll"
