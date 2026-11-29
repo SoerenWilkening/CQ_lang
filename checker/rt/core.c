@@ -1580,6 +1580,11 @@ static void r6_mark(const int32_t *ops, uint32_t n) {
 
 void cqe__set_load_copy(int32_t h) { (*RL(h)).load_copy = 1; }
 
+/* CR rule 6's in-place update: the old value and its image are ONE rail, so the rail an add/sub/addc gate updated holds
+ * a rule-6 image and no producer's _unc returns it to 0. Live at exit it is a kept rail, as the image of the older
+ * clean-up form was (cq-3fpfh: 109's s, a carried register gated in place per trip). */
+void cqe__r6_inplace(int32_t h) { (*RL(h)).r6 = 1; }
+
 /* Before the XOR of copy(t, y): may this copy be a rule-6 clean of y? */
 int cqe__r6_before(int32_t t, int32_t y) { return (*RL(t)).t_create > (*RL(y)).t_write; }
 

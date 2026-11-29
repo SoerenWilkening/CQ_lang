@@ -116,6 +116,7 @@ void cqe__carry(int32_t into, const int32_t *srcs, int n); /* core.c (cq-qhow) *
 int cqe__r6_before(int32_t t, int32_t y);                  /* core.c (cq-o9mx) */
 void cqe__r6_cleaned(int32_t t, int32_t y);
 void cqe__r6_unc(int32_t t, const int32_t *ops, int n);
+void cqe__r6_inplace(int32_t h);
 int cqe__free_note(int32_t h, int known); /* core.c (cq-8m6v) */
 void cqe__free(int32_t h);
 char *cqe__hex(const cqe_val *v, char *buf);
@@ -1209,6 +1210,7 @@ static void gate_add(call_t *c, const char *w, int op) {
   }
   vmask_(tv);
   cqe__mark_written(d);
+  cqe__r6_inplace(d);
   if (op != ADD_LIT) {
     cqe__add_dep(d, s);
     zero_rule_v(d, tv, &s, 1);
