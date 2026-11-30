@@ -30,6 +30,13 @@
  * control 0; exit role tape_slot, never released. The value and control rails of a store have exit role store_kept
  * while they stay live (rule 5 sentence 3; a caller that passed them frees or uncomputes them by its own rules).
  *
+ * Tape regions (BACKEND_ABI §1.16, CR rule 5 Tape region; cq-4xyix): cqrt_keep_begin(id) / cqrt_keep_end() open and
+ * close a region on tape id (a list of rails for the shot); cqrt_keep_<W>() is the open region's rail at its cursor, made
+ * at |0> on the tape's first run and the same rail on every later run (exit role tape_keep, never freed). A store while a
+ * region is open takes its slot the same way and is the gate slot <-> cells; cells ^= v (no store_kept roles); inside a
+ * cq_invert region dispatch.c records it and replays it reversed as cells ^= v; slot <-> cells on the same slot
+ * (cqe__keep_slot, cqe__keep_inv). Violations: keep_width, keep_count, keep_unbalanced, keep_free (dispatch.c g_free).
+ *
  * Events. {"ev":"bus","op":"load|store|swap","w":W,"addr":<u64>,"c":0|1|-1,"host":0|1,"h":<handle>} with the
  * additive fields "v" (the value read, or the cells' new content, hex), "unc":1 on a load _unc and "t" (the slot) on
  * a store; h is the load copy, the swap's rail or the store's value rail. c is the control's basis value, -1 with no
@@ -81,6 +88,8 @@ int cqe__zero_rule(int32_t d, const int32_t *src, int ns);
 #define BUS_HANDLE 0x51000000 /* core.c: CQE_RAIL_LIMIT, no rail reaches it */
 #define ROLE_TAPE_SLOT 4
 #define ROLE_OVERTAKEN 5
+#define ROLE_TAPE_KEEP 3 /* a rail of a tape region's tape (BACKEND_ABI §1.16; cq-4xyix) */
+int cqe__role(int32_t h);
 
 static int bus_minted;
 
@@ -782,7 +791,8 @@ static int op_load_unc(const cqe_tname *t, const cqe_val *args, int nargs) {
   } else {
     cqe__setknown(h, cqe__known(h) && x.known && cknown);
   }
-  cqe__setrole(h, ROLE_OVERTAKEN); /* its exit role if it stays allocated */
+  if (cqe__role(h) != ROLE_TAPE_KEEP) /* a tape rail keeps its own */
+    cqe__setrole(h, ROLE_OVERTAKEN); /* its exit role if it stays allocated */
   log_bus(&x, "load", !anyq, h, cqe__val(h), 0);
   return 0;
 }
@@ -791,9 +801,149 @@ static int op_qram_load(const cqe_tname *t, const cqe_val *args, int nargs, cqe_
   return t->unc ? op_load_unc(t, args, nargs) : op_load_forward(t, args, nargs, out);
 }
 
+/* ---- tape regions (BACKEND_ABI §1.16; cq-4xyix) ---- */
+typedef struct {
+  int32_t id;
+  int32_t *h;      /* the tape's rails in order */
+  uint32_t n, cap; /* rails taken so far */
+  uint32_t len;    /* the number its first run took */
+  int ran;         /* a run ended */
+} keep_tape;
+static keep_tape *ktapes;
+static uint32_t nktapes, capktapes;
+typedef struct {
+  uint32_t tape, cur;
+} keep_reg;
+static keep_reg *kopen;
+static uint32_t nkopen, capkopen;
+int32_t cqe__keep_slot; /* a cq_invert replay's store: its slot (dispatch.c iv_run) */
+int cqe__keep_inv;      /* and whether it is replayed reversed */
+
+static void *grow(void *p, uint32_t *cap, size_t sz) {
+  *cap = *cap ? 2 * *cap : 8;
+  p = realloc(p, *cap * sz);
+  if (!p)
+    abort();
+  return p;
+}
+
+int cqe__keep_open(void) { return nkopen != 0; }
+
+void cqe__keep_begin(int32_t id) {
+  uint32_t i = 0;
+  while (i < nktapes && ktapes[i].id != id)
+    ++i;
+  if (i == nktapes) {
+    if (nktapes == capktapes)
+      ktapes = grow(ktapes, &capktapes, sizeof *ktapes);
+    ktapes[nktapes++] = (keep_tape){.id = id};
+  }
+  if (nkopen == capkopen)
+    kopen = grow(kopen, &capkopen, sizeof *kopen);
+  kopen[nkopen++] = (keep_reg){i, 0};
+}
+
+void cqe__keep_end(void) {
+  if (!nkopen) {
+    cqe__violation("keep_unbalanced", -1, "cqrt_keep_end: no tape region is open (ABI §1.16)");
+    return;
+  }
+  keep_reg o = kopen[--nkopen];
+  keep_tape *t = &ktapes[o.tape];
+  if (t->ran && o.cur != t->len)
+    cqe__violation("keep_count", -1, "cqrt_keep_end: tape %d: this run took %u rails, its first run %u (ABI §1.16)", (int)t->id,
+                   (unsigned)o.cur, (unsigned)t->len);
+  if (!t->ran)
+    t->ran = 1, t->len = o.cur;
+}
+
+static int32_t keep_fresh(const char *w) {
+  int32_t h = cqe__new(w, NULL, 1, 0);
+  cqe__setrole(h, ROLE_TAPE_KEEP);
+  return h;
+}
+
+/* The open region's rail at its cursor, of width w (sym names the call for a violation). */
+int32_t cqe__keep_take(const char *w, const char *sym) {
+  if (cqe__rp_window)
+    cqe__rp_dirty = 1; /* cq-kcn5i: the cursor is state a replayed clone would not advance */
+  if (!nkopen) {
+    cqe__violation("keep_unbalanced", -1, "%s: no tape region is open (ABI §1.16)", sym);
+    return keep_fresh(w);
+  }
+  keep_reg *o = &kopen[nkopen - 1];
+  keep_tape *t = &ktapes[o->tape];
+  uint32_t pos = o->cur++;
+  if (pos < t->n) {
+    int32_t h = t->h[pos];
+    if (tok_eq(cqe__w(h), w))
+      return h;
+    cqe__violation("keep_width", h, "%s: tape %d position %u is %s, this run takes %s (ABI §1.16)", sym, (int)t->id,
+                   (unsigned)pos, cqe__w(h), w);
+    return keep_fresh(w); /* a stand-in, not on the tape */
+  }
+  if (t->n == t->cap)
+    t->h = grow(t->h, &t->cap, sizeof *t->h);
+  int32_t h = keep_fresh(w);
+  t->h[t->n++] = h;
+  return h;
+}
+
+/* A store's slot in an open tape region (dispatch.c, a store recorded in a cq_invert region): as wide as its cells. */
+int32_t cqe__keep_store_slot(const cqe_tname *t) {
+  const access_name *nm = access_name_of(t);
+  return cqe__keep_take(nm->slotw, nm->sym);
+}
+
+/* The store as a gate on its tape slot: forward slot <-> cells; cells ^= v, reversed cells ^= v; slot <-> cells. */
+static void tape_store(const access_t *x, int32_t vh, int32_t slot, int inv) {
+  if (cqe__rp_window)
+    cqe__rp_dirty = 1;
+  if (!rail_ok(x, slot, x->slotw))
+    return;
+  int host = 1, anyq = 0;
+  if (x->fire) {
+    uint8_t lc[BYTES_LOCAL], ls[BYTES_LOCAL], lv[BYTES_LOCAL];
+    uint8_t *cb = bytes_in(lc, x->S), *sb = bytes_in(ls, x->S), *vb = bytes_in(lv, x->S);
+    int kc = cells_read(x->addr, x->S, cb, &anyq) && x->known, ks = cqe__known(slot) && x->known,
+        kv = cqe__known(vh) && x->known;
+    val_to_bytes(sb, cqe__val(slot), x->S);
+    val_to_bytes(vb, cqe__val(vh), x->S);
+    if (x->bits % 8) /* the value zero-extended */
+      vb[x->S - 1] &= (uint8_t)((1u << (x->bits % 8)) - 1);
+    for (uint32_t i = 0; i < x->S; ++i) {
+      uint8_t c = cb[i], s = sb[i], v = vb[i];
+      cb[i] = inv ? s : (uint8_t)(s ^ v);
+      sb[i] = inv ? (uint8_t)(c ^ v) : c;
+    }
+    int cl = inv ? ks : ks && kv;
+    host = cells_write(x->addr, x->S, cb, cl, cl);
+    bytes_to_val(cqe__val(slot), sb, x->S);
+    cqe__setknown(slot, inv ? kc && kv : kc);
+    bytes_out(cb, lc), bytes_out(sb, ls), bytes_out(vb, lv);
+  } else if (!x->ctl_known) {
+    cells_reach(x->addr, x->S);
+    host = 0;
+    cqe__setknown(slot, 0);
+  }
+  cqe__mark_written(slot);
+  add_deps(slot, x);
+  if (x->fire)
+    log_bus(x, "store", host, vh, cqe__val(vh), slot);
+  else {
+    cqe_val zero;
+    cqe__val_init(&zero, x->bits, 'i');
+    log_bus(x, "store", host, vh, &zero, slot);
+    cqe__val_free(&zero);
+  }
+}
+
 static int op_qram_store(const cqe_tname *t, const cqe_val *args, int nargs, cqe_val *out) {
   (void)out;
   access_t x;
+  int32_t kslot = cqe__keep_slot;
+  int kinv = cqe__keep_inv;
+  cqe__keep_slot = 0, cqe__keep_inv = 0;
   if (t->unc) {
     cqe__violation("unknown_symbol", -1, "cqrt_qram_store_%s..._unc: a store has no _unc (CR §1.3)", t->w);
     return -1;
@@ -804,6 +954,12 @@ static int op_qram_store(const cqe_tname *t, const cqe_val *args, int nargs, cqe
   int32_t vh = arg_h(&args[i]);
   if (!rail_ok(&x, vh, t->w))
     return -1;
+  if (!kslot && nkopen)
+    kslot = cqe__keep_take(x.slotw, x.sym);
+  if (kslot) { /* a tape region's store (ABI §1.16): a gate, its value and control rails not kept */
+    tape_store(&x, vh, kslot, kinv);
+    return 0;
+  }
   cqe__set_store_kept(vh);
   if (x.ctl_h)
     cqe__set_store_kept(x.ctl_h);

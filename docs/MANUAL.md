@@ -163,7 +163,9 @@ output file is written also when the check fails.
   amplitudes; a backend simulator does that.
 
 By hand, from `checker/`: `python3 -m cqcheck user --o1 prog.O1.ll --lowered prog.lowered.ll --entry f`.
-`--light` is a quick smoke test with fewer samples, not a verdict.
+`--light` is a quick smoke test with fewer samples, not a verdict. A program with `cq_tape_begin` gets a
+`tape-clean` line saying whether every tape qubit is back at 0 at the end; `--tape-clean` makes a non-zero one a
+failure.
 
 ## When something goes wrong
 

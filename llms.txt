@@ -95,6 +95,8 @@ https://github.com/SoerenWilkening/opcode_quantum_operations (see README.md).
   without saying so.
 - `--cq-check` exit 1: the lowering differs from C on the printed input. Check first whether a
   quantum-exit loop needs more than K trips.
+- `tape-clean: ... leave one non-zero` (cqcheck user, `--tape-clean` to fail on it): a tape region's qubits are not
+  back at 0 at the end: no adjoint run on that tape, or one that does not undo the forward run.
 - Undefined `cq_template_f*` at link: build `softfloat/` (docs/MANUAL.md) or use a backend with floats.
 - Backend aborts on a wide quantum address: index arrays by a narrow quantum value; avoid walking
   a quantum pointer.
