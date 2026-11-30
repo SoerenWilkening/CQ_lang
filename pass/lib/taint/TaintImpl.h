@@ -157,6 +157,8 @@ struct SpecState {
   bool reachedAfterEvent = false;
   // Rule 20 (b): the allocas of F this specialization demoted (bus-resident); every other is host-resident.
   llvm::SmallPtrSet<const llvm::AllocaInst *, 4> demoted;
+  // Rule 20 (c): the globals a user in this specialization's body fails the test for.
+  llvm::SmallPtrSet<const llvm::GlobalVariable *, 2> failGlobals;
   // Rule 24: each volatile access of this specialization, read off its pointer operand on the pristine module.
   llvm::DenseMap<const llvm::Instruction *, bool> volObservable;
   bool anyQuantum = false;
@@ -193,6 +195,8 @@ struct ImplState {
 
   // Rule 20 (a), rule 24: the host-resident globals, read on the pristine module.
   llvm::DenseSet<const llvm::GlobalVariable *> hostGlobals;
+  // Rule 20 (c): the globals a failing user in a clone asked demoted (monotone within one solve).
+  llvm::DenseSet<const llvm::GlobalVariable *> demotedGlobals;
   std::vector<std::unique_ptr<SpecState>> specs;
   llvm::StringMap<SpecState *> byKey;   // looked up only, never iterated
   std::map<const llvm::Function *, std::unique_ptr<FnInfo>> fns;

@@ -25,6 +25,10 @@ probes/cell.O1.ll (cq-iyl1a): rules 5, 9, 20 at a classical address: the in-plac
 under a predicate, in cq_invert, in a callee and its _ctl clone), a load read through the cell handle (in a callee and its
 twin too), a measured load measured on the cell handle; a load copy that stays (read after an in-place gate on its cell,
 the value of a store) and a composite update under a predicate that keeps its swaps; each entry §6-equal (`--light`).
+probes/hostglobal.O1.ll (cq-q4yi5): rule 20 (c), an internal non-constant global filled by plain stores is host-resident
+(a classical angle, no bus access); a rail stored into one, a store under a quantum predicate, or a store in a _ctl clone
+puts it on the bus; a callee's plain load of such a global places its twin as a bus load does (hg_twin); each entry
+§6-equal (`--light`).
 """
 import argparse
 import re
@@ -123,6 +127,14 @@ HOSTLOAD = {
     "hl_angle": ([r"load double, ptr %cq\.hostptr", r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 %\d+, double %"],
                  [r"@cqrt_qram_", r"qangle"]),
     "hl_oob": ([r"select i1 %cq\.hostin, ptr %\d+, ptr @__cq_zero\.i32"], [r"@cqrt_qram_"]),
+}
+# Rule 20 (c) (cq-q4yi5): entry -> (patterns that must occur, patterns that must not) in its lowered body.
+HOSTGLOBAL = {
+    "hg_host": ([r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 %\d+, double %"], [r"@cqrt_qram_", r"qangle"]),
+    "hg_rail": ([r"@cqrt_qram_load_f64"], []),
+    "hg_pred": ([r"@cqrt_qram_store_f64_hl_controlled\(", r"@cqrt_qram_load_f64"], []),
+    "hg_ctl": ([r"@cqrt_qram_load_f64"], []),
+    "hg_twin": ([], [r"@cqrt_qram_"]),   # rd_i's result is kept or its twin runs before the plain store (§6 decides)
 }
 # Rule 5 In-place form under a quantum predicate (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
 # At a classical address the controlled gate acts on the cell handle (cq-iyl1a).
@@ -383,6 +395,7 @@ def main():
     failures += check_hostload(a, "inplace_pred", INPLACE_PRED)
     failures += check_hostload(a, "loadrelax", LOADRELAX)
     failures += check_hostload(a, "cell", CELL)
+    failures += check_hostload(a, "hostglobal", HOSTGLOBAL)
     failures += check_cell_callees(a)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)
