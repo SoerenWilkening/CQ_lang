@@ -1435,7 +1435,7 @@ uint32_t cqe__nrails_peek(void);
  * before the setup's snapshot, so a sample parses none again). The per-call path below does what the
  * parsing entry did on every call, from these fields, with the same checks and violations in the same
  * order. */
-enum { R_BADSIG = 1, R_INV_BEGIN, R_INV_END, R_TEMPLATE, R_CORE, R_FAMILY, R_UNKNOWN_CQRT, R_UNKNOWN };
+enum { R_BADSIG = 1, R_INV_BEGIN, R_INV_END, R_TEMPLATE, R_CORE, R_FAMILY, R_UNKNOWN_CQRT, R_UNKNOWN, R_CELL };
 
 static int parse_sig(const char *sig, lty *rty, lty *ty, int *n);
 
@@ -1521,8 +1521,11 @@ static site_res *site_resolve(const char *sym, const char *sig, int32_t nargs) {
       }
     }
   } else if (!strncmp(sym, "cqrt_", 5)) {
+    const char *e;
     if (core_parse(sym + 5, &r->core))
       r->route = R_CORE;
+    else if (!strncmp(sym + 5, "cell_", 5) && (e = take_w(sym + 10, r->core.w, sizeof r->core.w)) && !*e)
+      r->route = R_CELL; /* cq-iyl1a: cqrt_cell_<W>(i32 m, i64 addr) -> i32, core.w = W */
     else if (parse_family(sym + 5, &r->t) == 0) {
       r->route = R_FAMILY;
       r->fam_qram = !strncmp(r->t.op, "qram_", 5);
@@ -1757,9 +1760,222 @@ static int iv_replaying;
 
 uint64_t cqe__ncalls; /* runtime calls dispatched (rt_replay.c's statistics, cq-kcn5i) */
 
+/* ---- cell handles (cq-iyl1a; BACKEND_ABI §1.10 Cell handle, CR §1.3 cell_<W>) ----------------------------------
+ * cqrt_cell_<W>(m, addr) appends nothing: it returns CELL_BASE + i, entry i of the table below holding (W, addr); the
+ * same (W, addr) gets the same handle. A call with a cell handle in a handle position is resolved here, around the
+ * call as it is otherwise run, through the bus code of the forms the handle replaces (rt_bus.c cqe__cell_bus):
+ *   read-only operand (a control, a source, a template operand, an _unc's operand, rz's flag): t = qram_load_<W>_hl(m,
+ *     addr) before, qram_load_<W>_hl_unc(t, m, addr) and free(t) after (HOST cells stay HOST, unreadable reads 0);
+ *   in-place target (ry, not/and/or/xor_i1, copy d, xorc, add/sub d, addc): the in-place form, t = alloc_<W>(0),
+ *     qram_swap_<W>_hl(m, addr, t) before, the swap again and free(t) after;
+ *   measurement: t = qram_load_<W>_hl(m, addr), measured and kept (role measured), as the load copy it replaces;
+ *   free, a bus access, a tape or abort entry, a template's result slot: the violation cell_handle_forbidden, and the
+ *     call is not run; two operands whose cells overlap, one of them a target: cell_overlap, not run.
+ * The temporaries are ordinary rails, so the events (rotation targets and controls, measured rails, frees) are the
+ * old forms' own and compare equal to them. */
+#define BUS_HANDLE_ 0x51000000u /* rt_bus.c BUS_HANDLE */
+#define CELL_BASE 0x52000000u   /* above the rails and the bus, below the tapes (rt_tape.c TAPE_BASE) */
+int32_t cqe__cell_bus(int op, const char *w, uint64_t addr, int32_t h); /* rt_bus.c */
+int32_t cqe__rp_prealloc(void);                                         /* core.c */
+void cqe__prealloc(int32_t h);
+typedef struct { uint64_t addr; char w[8]; } cell_ent;
+static cell_ent *cell_tab;
+static uint32_t ncell, capcell, *cell_hash, cell_hcap; /* cell_hash: index + 1, open addressing on (w, addr) */
+
+static inline int is_cell_(int32_t h) { return (uint32_t)h - CELL_BASE < ncell; }
+int cqe__is_cell(int32_t h) { return is_cell_(h); } /* rt_replay.c: a call with a cell handle argument runs real */
+
+static uint32_t cell_slot_(const char *w, uint64_t addr) {
+  uint64_t k = addr * 0x9E3779B97F4A7C15ULL;
+  for (const char *p = w; *p; ++p)
+    k = (k ^ (uint8_t)*p) * 0x100000001B3ULL;
+  uint32_t i = (uint32_t)(k >> 32) & (cell_hcap - 1);
+  while (cell_hash[i] && !(cell_tab[cell_hash[i] - 1].addr == addr && streq_(cell_tab[cell_hash[i] - 1].w, w)))
+    i = (i + 1) & (cell_hcap - 1);
+  return i;
+}
+
+static int32_t cell_mint(const char *w, uint64_t addr) {
+  if (2 * (ncell + 1) > cell_hcap) {
+    free(cell_hash);
+    cell_hcap = cell_hcap ? 2 * cell_hcap : 256;
+    if (!(cell_hash = calloc(cell_hcap, sizeof *cell_hash)))
+      abort();
+    for (uint32_t i = 0; i < ncell; ++i)
+      cell_hash[cell_slot_(cell_tab[i].w, cell_tab[i].addr)] = i + 1;
+  }
+  uint32_t s = cell_slot_(w, addr);
+  if (!cell_hash[s]) {
+    if (ncell == capcell) {
+      capcell = capcell ? 2 * capcell : 64;
+      if (!(cell_tab = realloc(cell_tab, capcell * sizeof *cell_tab)))
+        abort();
+    }
+    cell_tab[ncell].addr = addr;
+    snprintf(cell_tab[ncell].w, sizeof cell_tab[ncell].w, "%s", w);
+    cell_hash[s] = ++ncell;
+  }
+  return (int32_t)(CELL_BASE + cell_hash[s] - 1);
+}
+
+static void cell_call(call_t *c, const char *w) {
+  if (c->nargs != 2 || !c->ty[0].is_i32 || strcmp(c->ty[1].ty, "i64") || !c->rty->is_i32) {
+    cqe__violation("malformed_call", -1, "%s: expected (i32 m, i64 addr) -> i32 (ABI §1.10)", c->sym);
+    return;
+  }
+  if ((uint32_t)as_i32(&c->raw[0]) != BUS_HANDLE_) {
+    cqe__violation("bad_bus", -1, "%s: %d is not the bus handle (__cq_mem)", c->sym, (int)as_i32(&c->raw[0]));
+    return;
+  }
+  store_word(c->ret, c->rty, (uint32_t)cell_mint(w, c->raw[1].w[0]));
+}
+
+/* The role of each argument of c for a cell handle: 'r' read-only, 't' in-place target, 'm' measured, 'x' forbidden,
+ * 0 not a handle position (a literal, push and pop's word). */
+static void cell_roles(const call_t *c, const site_res *R, char *role) {
+  int n = c->nargs;
+  memset(role, 0, (size_t)n);
+  if (R->route == R_TEMPLATE) {
+    if (!R->tok || !R->layout_ok)
+      return;
+    for (int i = 0; i < R->nf && R->off + i < n; ++i)
+      role[R->off + i] = R->mask[i] == 'h' ? 'r' : 0;
+    if (R->off)
+      role[0] = 'x'; /* the _unc's out rail: the result slot */
+  } else if (R->route == R_FAMILY) {
+    const cqe_tname *t = &R->t;
+    int last = n; /* the i32 handle positions: all, but a literal and tape_effect's count */
+    if (!strcmp(t->op, "qram_alloc") || !strcmp(t->op, "tape_alloc"))
+      last = 0;
+    else if (!strcmp(t->shape, "l") || !strcmp(t->op, "tape_effect"))
+      last = n - 1;
+    for (int i = 0; i < last; ++i)
+      role[i] = 'x';
+  } else if (R->route == R_CORE) {
+    const core_cls *k = &R->core;
+    int ctl = k->ctl;
+    switch (k->gate) {
+    case G_FREE:
+      role[0] = 'x';
+      break;
+    case G_MEASURE:
+      role[0] = 'm';
+      break;
+    case G_RY:
+      for (int i = 0; i < n; ++i)
+        role[i] = 'r';
+      if (ctl < n)
+        role[ctl] = 't';
+      if (!k->q && n)
+        role[n - 1] = 0;
+      break;
+    case G_RZ_I1:
+      role[0] = 'r';
+      break;
+    case G_RZ_QANGLE:
+      for (int i = 0; i < n; ++i)
+        role[i] = 'r';
+      break;
+    case G_LOGIC:
+      for (int i = 0; i < n; ++i)
+        role[i] = i + 1 == n ? 't' : 'r';
+      break;
+    case G_COPY_XORC:
+      if (ctl)
+        role[0] = 'r';
+      if (k->is_copy && ctl + 1 < n)
+        role[ctl] = 'r', role[ctl + 1] = 't';
+      else if (ctl < n)
+        role[ctl] = 't';
+      break;
+    case G_ADD:
+      if (k->lop == ADD_LIT)
+        role[0] = 't';
+      else if (n == 2)
+        role[0] = 'r', role[1] = 't';
+      break;
+    default:
+      break;
+    }
+  }
+  for (int i = 0; i < n; ++i)
+    if (!c->ty[i].is_i32)
+      role[i] = 0;
+}
+
+static void route_inner(call_t *c, const char *sym, site_res *R);
+
+/* c with a cell handle among its handle arguments: resolved as the header says. 0: none, the caller runs c. */
+static int cell_route(call_t *c, const char *sym, site_res *R) {
+  int n = c->nargs > 64 ? 64 : c->nargs;
+  int32_t tmp[64];
+  char role[64];
+  int any = 0;
+  for (int i = 0; i < n && !any; ++i)
+    any = c->ty[i].is_i32 && is_cell_(as_i32(&c->raw[i]));
+  if (!any)
+    return 0;
+  cell_roles(c, R, role);
+  const cell_ent *e[64];
+  for (int i = 0; i < n; ++i) {
+    e[i] = role[i] && is_cell_(as_i32(&c->raw[i])) ? &cell_tab[(uint32_t)as_i32(&c->raw[i]) - CELL_BASE] : NULL;
+    if (e[i] && role[i] == 'x') {
+      cqe__violation("cell_handle_forbidden", -1, "%s: argument %d is a cell handle (ABI §1.10 Cell handle: never freed, never "
+                     "an operand of a bus access, a tape or effect entry, or a template's result)", sym, i);
+      return 1;
+    }
+  }
+  for (int i = 0; i < n; ++i)
+    for (int j = i + 1; e[i] && j < n; ++j) {
+      if (!e[j] || (role[i] != 't' && role[j] != 't'))
+        continue;
+      uint64_t si = (cqe__wtok_bits(e[i]->w, NULL) + 7) / 8, sj = (cqe__wtok_bits(e[j]->w, NULL) + 7) / 8;
+      if (e[i]->addr - e[j]->addr < sj || e[j]->addr - e[i]->addr < si) {
+        cqe__violation("cell_overlap", -1, "%s: arguments %d and %d are cell handles whose cells overlap, one of them the target "
+                       "(ABI §1.10 Cell handle)", sym, i, j);
+        return 1;
+      }
+    }
+  int32_t pre = cqe__rp_prealloc(); /* a cq_invert replay's reserved result rail is the call's, not a temporary's */
+  cqe__prealloc(0);
+  for (int i = 0; i < n; ++i) {
+    tmp[i] = 0;
+    if (!e[i])
+      continue;
+    if (role[i] == 't') {
+      cqe_val zero;
+      cqe__val_init(&zero, cqe__wtok_bits(e[i]->w, NULL), 'i');
+      tmp[i] = g_alloc(e[i]->w, &zero);
+      cqe__val_free(&zero);
+      cqe__cell_bus(2, e[i]->w, e[i]->addr, tmp[i]);
+    } else {
+      tmp[i] = cqe__cell_bus(0, e[i]->w, e[i]->addr, 0);
+    }
+    c->raw[i].w[0] = (uint32_t)tmp[i];
+  }
+  cqe__prealloc(pre);
+  route_inner(c, sym, R);
+  for (int i = n - 1; i >= 0; --i) {
+    if (!tmp[i] || role[i] == 'm')
+      continue;
+    cqe__cell_bus(role[i] == 't' ? 2 : 1, e[i]->w, e[i]->addr, tmp[i]);
+    g_free("cqrt_free", tmp[i]);
+  }
+  return 1;
+}
+
 /* The call c of a resolved site, by its route. */
 static inline void route_call(call_t *c, const char *sym, site_res *R) {
+  if (__builtin_expect(ncell != 0, 0) && cell_route(c, sym, R))
+    return;
+  route_inner(c, sym, R);
+}
+
+static void route_inner(call_t *c, const char *sym, site_res *R) {
   switch (R->route) {
+  case R_CELL:
+    cell_call(c, R->core.w);
+    break;
   case R_TEMPLATE:
     template_call(c, sym, R);
     break;
@@ -1827,11 +2043,15 @@ void cqe_call(cqe_site *s, void **argv, void *ret) {
  * copy in or out. A site with fast set (fast_pick: a core gate whose stub signature is the gate's own) runs its gate
  * with nothing between: every check of the signature was made once, when the site was resolved, and every check
  * of the operands is the gate's own body (g_*), the one the generic entry runs. */
+static uint64_t words_route(cqe_site *s, site_res *R, const uint64_t *a);
+/* A fused gate that declined while cell handles exist (cq-iyl1a): the generic entry, which resolves them. */
+#define CELL_DECLINED(s, R, a) do { if (__builtin_expect(ncell != 0, 0)) return words_route(s, R, a); } while (0)
 static uint64_t fast_free(cqe_site *s, site_res *R, const uint64_t *a) {
   const char *sym = s->sym;
-  (void)R;
-  if (!cqe__f_free((uint32_t)a[0]))
+  if (!cqe__f_free((uint32_t)a[0])) {
+    CELL_DECLINED(s, R, a);
     g_free(sym, (int32_t)(uint32_t)a[0]);
+  }
   return 0;
 }
 static uint64_t fast_push(cqe_site *s, site_res *R, const uint64_t *a) {
@@ -1866,9 +2086,10 @@ static uint64_t fast_logic(cqe_site *s, site_res *R, const uint64_t *a) {
   int32_t hs[3];
   for (int i = 0; i < n; ++i)
     hs[i] = (int32_t)(uint32_t)a[i];
-  if (!cqe__f_logic(R->core.lop == LOP_AND, n, a))
+  if (!cqe__f_logic(R->core.lop == LOP_AND, n, a)) {
+    CELL_DECLINED(s, R, a);
     g_logic(sym, R->core.lop, n, hs);
-  else
+  } else
     log_gate_(sym, hs[n - 1], hs, n - 1);
   return 0;
 }
@@ -1880,6 +2101,7 @@ static uint64_t fast_copy(cqe_site *s, site_res *R, const uint64_t *a) {
     log_gate_(sym, (int32_t)(uint32_t)a[ctl + 1], srcs, 1 + ctl);
     return 0;
   }
+  CELL_DECLINED(s, R, a);
   wspec W = {R->core.w, R->core.wbits, R->core.wkind};
   g_copy_xorc(sym, &W, 1, ctl, ctl ? (int32_t)(uint32_t)a[0] : 0, (int32_t)(uint32_t)a[ctl], (int32_t)(uint32_t)a[ctl + 1], NULL);
   return 0;
@@ -1893,6 +2115,7 @@ static uint64_t fast_xorc(cqe_site *s, site_res *R, const uint64_t *a) {
     log_gate_(sym, (int32_t)(uint32_t)a[ctl], srcs, ctl);
     return 0;
   }
+  CELL_DECLINED(s, R, a);
   cqe_val lit = {R->ty[ctl + 1].bits, R->ty[ctl + 1].kind == 'f' ? 'f' : 'i', 1, &x};
   wspec W = {R->core.w, R->core.wbits, R->core.wkind};
   g_copy_xorc(sym, &W, 0, ctl, ctl ? (int32_t)(uint32_t)a[0] : 0, (int32_t)(uint32_t)a[ctl], 0, &lit);

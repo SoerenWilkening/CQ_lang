@@ -897,6 +897,29 @@ static int op_qram_swap(const cqe_tname *t, const cqe_val *args, int nargs, cqe_
   return 0;
 }
 
+/* A cell handle's use (cq-iyl1a, BACKEND_ABI §1.10 Cell handle; dispatch.c cell_route): the access at the classical
+ * address addr that the use stands for, through the same code as the call: op 0 the load qram_load_<w>_hl (returns the
+ * copy), 1 its _unc into h, 2 the swap qram_swap_<w>_hl with h. */
+int32_t cqe__cell_bus(int op, const char *w, uint64_t addr, int32_t h) {
+  cqe_tname t = {0};
+  snprintf(t.op, sizeof t.op, "%s", op == 2 ? "qram_swap" : "qram_load");
+  snprintf(t.w, sizeof t.w, "%s", w);
+  snprintf(t.shape, sizeof t.shape, "hl");
+  t.unc = op == 1;
+  uint64_t wm = BUS_HANDLE, wa = addr, wh = (uint32_t)h, wo = 0;
+  cqe_val hv = {32, 'i', 1, &wh}, out = {32, 'i', 1, &wo};
+  cqe_val args[3] = {{32, 'i', 1, &wm}, {64, 'i', 1, &wa}, hv};
+  if (op == 0)
+    return op_load_forward(&t, args, 2, &out) ? 0 : (int32_t)(uint32_t)wo;
+  if (op == 1) {
+    cqe_val ua[3] = {hv, args[0], args[1]};
+    op_load_unc(&t, ua, 3);
+  } else {
+    op_qram_swap(&t, args, 3, &out);
+  }
+  return 0;
+}
+
 static int bus_mint(void) {
   if (bus_minted) {
     cqe__violation("bad_bus", -1, "cqrt_qram_alloc_i8: a second call: the bus is created once per process (ABI §1.10)");

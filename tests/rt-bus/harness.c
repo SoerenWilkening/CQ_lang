@@ -601,6 +601,80 @@ static void effect_cstore(void) {
   __cqe_out_mem("cbuf", A(cbuf), 4);
 }
 
+/* cq-iyl1a, BACKEND_ABI §1.10 Cell handle: cqrt_cell_<W>(m, addr) names the cells; read-only operands read them as a
+ * _hl load (a HOST cell stays HOST), a target and a measurement act on them as the in-place form and the load copy do */
+#define CELL32(m, p) ((int32_t)C2("cqrt_cell_i32", "i32|i32,i64", m, A(p)))
+#define CELL1(m, p) ((int32_t)C2("cqrt_cell_i1", "i32|i32,i64", m, A(p)))
+static uint32_t cg = 0x10, cg2 = 3;
+static uint8_t cb[2] = {1, 0};
+static void cell_ops(void) {
+  int32_t m = __cq_mem();
+  int32_t c = CELL32(m, &cg);
+  CHECK(c == CELL32(m, &cg) && c != CELL32(m, &cg2)); /* one handle per (W, addr) */
+  /* a template operand and its _unc: no cell changes */
+  int32_t t = (int32_t)C2("cq_template_add_i32_hl", "i32|i32,i32", c, 1);
+  CHECK(val(t) == 0x11);
+  C3("cq_template_add_i32_hl_unc", "void|i32,i32,i32", t, c, 1);
+  fr(t);
+  /* add with a cell source into a rail, then addc and add on the cell itself (classical: host bytes, HOST) */
+  int32_t d = seed32(5);
+  C2("cqrt_add_i32", "void|i32,i32", c, d);
+  CHECK(val(d) == 0x15 && cg == 0x10);
+  C2("cqrt_addc_i32", "void|i32,i32", c, 2);
+  CHECK(cg == 0x12);
+  C2("cqrt_sub_i32", "void|i32,i32", d, c);
+  CHECK(cg == 0x12 - 0x15);
+  C2("cqrt_add_i32", "void|i32,i32", d, c);
+  CHECK(cg == 0x12);
+  int32_t c2 = CELL32(m, &cg2);
+  C2("cqrt_copy_i32", "void|i32,i32", c, c2); /* two cells, disjoint: source and target */
+  CHECK(cg2 == (3 ^ 0x12));
+  /* a cell flag as select condition, the cell itself the target of a rotation under it */
+  int32_t f = CELL1(m, &cb[0]), x = CELL1(m, &cb[1]);
+  int32_t s = (int32_t)C3("cq_template_select_i32", "i32|i32,i32,i32", f, c, d);
+  CHECK(val(s) == 0x12);
+  C4("cq_template_select_i32_unc", "void|i32,i32,i32,i32", s, f, c, d);
+  fr(s);
+  double th = 0.5;
+  uint64_t b;
+  memcpy(&b, &th, 8);
+  C3("cqrt_ry_i1_controlled", "void|i32,i32,double", f, x, b); /* fires: cb[1] goes QUANTUM */
+  int r = (int)C1("cqrt_measure_i1", "i1|i32", x); /* the measured copy, kept */
+  CHECK(r == 0);
+  C1("cqrt_not_i1", "void|i32", f);
+  CHECK(cb[0] == 0); /* classical: the host byte */
+}
+
+static void v_cell_free(void) {
+  int32_t m = __cq_mem();
+  fr(CELL32(m, &cg));
+}
+static void v_cell_bus(void) {
+  int32_t m = __cq_mem();
+  STOREHL32(m, &cg2, CELL32(m, &cg));
+}
+static void v_cell_tape(void) {
+  int32_t m = __cq_mem();
+  int32_t t = (int32_t)callv("cqrt_tape_alloc", "i32|", 0);
+  C2("cqrt_tape_write_i32", "i32|i32,i32", t, CELL32(m, &cg));
+}
+static void v_cell_result(void) {
+  int32_t m = __cq_mem();
+  C3("cq_template_add_i32_hl_unc", "void|i32,i32,i32", CELL32(m, &cg), seed32(1), 1);
+}
+static void v_cell_overlap(void) {
+  int32_t m = __cq_mem();
+  C2("cqrt_add_i32", "void|i32,i32", CELL32(m, &cg), CELL32(m, (char *)&cg + 2));
+}
+static void cell_both_read(void) { /* two overlapping read-only operands are legal */
+  int32_t m = __cq_mem();
+  int32_t c = CELL32(m, &cg);
+  int32_t t = (int32_t)C2("cq_template_add_i32", "i32|i32,i32", c, c);
+  CHECK(val(t) == 2 * cg);
+  C3("cq_template_add_i32_unc", "void|i32,i32,i32", t, c, c);
+  fr(t);
+}
+
 int main(int argc, char **argv) {
 #define S(n) {#n, n}
   static const struct { const char *name; void (*fn)(void); } sc[] = {
@@ -608,7 +682,8 @@ int main(int argc, char **argv) {
       S(overtaken_freed), S(roles), S(v_rotated_copy_unc), S(v_measured_copy_unc), S(v_unc_address), S(v_dirty_load_free),
       S(v_second_bus), S(v_bad_bus), S(v_no_bus), S(v_sized_bus), S(v_other_width_bus), S(v_addr_width), S(v_value_width), S(v_store_unc),
       S(v_swap_alias), S(v_retired), S(widths), S(alloc), S(clones), S(clone_bad_kind), S(shots), S(invert),
-      S(effect_qstore_1), S(effect_qstore_0), S(effect_cstore),
+      S(effect_qstore_1), S(effect_qstore_0), S(effect_cstore), S(cell_ops), S(v_cell_free), S(v_cell_bus), S(v_cell_tape),
+      S(v_cell_result), S(v_cell_overlap), S(cell_both_read),
   };
   if (argc != 2)
     return 2;
