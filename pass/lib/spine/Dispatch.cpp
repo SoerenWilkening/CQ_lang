@@ -674,8 +674,10 @@ Instruction *flushPointAt(BasicBlock *bb, Instruction *prev, BasicBlock *nowBB, 
 // emitted (a load copy un-copied before that point precedes the change).
 void dispatch(LoweringContext &ctx, Instruction &I) {
   ctx.unc().noteSourceBlock(I.getParent());
-  if (bus::inPlaceBefore(ctx, I))
+  if (bus::inPlaceBefore(ctx, I)) {
+    bus::inPlaceAfter(ctx, I);   // a form's load: a copy taken after it
     return;   // rule 5: the form is emitted at its store
+  }
   IRBuilder<> &B = ctx.B();
   BasicBlock *bb = B.GetInsertBlock();
   Instruction *prev = B.GetInsertPoint() == bb->begin() ? nullptr : &*std::prev(B.GetInsertPoint());

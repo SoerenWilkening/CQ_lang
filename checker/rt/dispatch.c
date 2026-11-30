@@ -3055,6 +3055,15 @@ static void iv_run(const iv_op *op) {
       memcpy(buf[1], &lo, 8);
       memcpy(buf[1] + 8, &hi, 8);
     }
+    /* CR rule 17 Memory (an in-place form inverts exactly; cq-8dhs6): a bus swap the replay reaches first on a template's
+     * rail (the form's second swap, its rail freed after it, never un-computed) is where that rail lives from; the
+     * template that made it replays as its uncompute, after this swap, under the zero rule. */
+    if (!strncmp(sym, "cqrt_qram_swap_", 15) && nargs > 0) {
+      int32_t h;
+      memcpy(&h, buf[nargs - 1], 4);
+      if (iv_pend_take(h))
+        cqe__recreated(h);
+    }
     iv_call(op, sym, sig, argv, nargs, rbuf);
     if (a)
       cqe__val(a)->w[0] ^= 1ULL << 63;

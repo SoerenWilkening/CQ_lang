@@ -550,7 +550,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    rails, kept load copies and tape slots as kept by this rule.
 
    **In-place form.** `y = load p; y_1 = g_1(y, …); …; y' = g_n(y_{n−1}, …); store y', p` on
-   the same cell with no memory version change between the load and the store, where
+   the same cell with no memory version change between the load and the store (or with
+   the changes *Readers* admits), where
    every step `g_i` is a `cq_theta` of the previous value (rules 2, 10) or a rule-6 bijection
    in it, is
 
@@ -606,6 +607,10 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      other kind, a change whose address is not computable at that point, or an address rail `p`, makes `d` the constant 0 (the copy, no branch). A classical address is computable at that point when it is a
      `getelementptr`/cast chain over values live there, wherever the IR places the chain: the
      compiler computes it there (164).
+     The same holds where `y` is the form's own load and changes lie between it and the store
+     (`if (*p) *q ^= o; *p ^= f`): the interval then runs from the load. Where no change of the
+     interval comes before the others on every path (a change in a branch's arm), `d` and the one
+     copy are taken at the interval's start, right after its load or preceding store.
      Another reader of `y`, or of a step value before the first `cq_theta` step, reads a plain
      load taken before the swap-out (the bijections recomputed on that copy); every later reader
      of `y'` (no branch) ONE plain load taken right after the swap-in. A value at or
