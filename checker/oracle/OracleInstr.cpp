@@ -4681,6 +4681,14 @@ public:
   }
 
   void run() {
+    // cq-4xyix (CR rule 5 Tape region, CQ.h cq_tape_begin/end): the markers are no-ops in the C program.
+    // shortcut: a store inside a tape region inside a cq_invert region stays a flush point here (forward), not the
+    // reversed gate (cells, slot) -> (v, cells) on the tape; upgrade with the first program that inverts such a store.
+    for (const char *n : {"__cq_tape_begin", "__cq_tape_end"})
+      if (Function *G = M.getFunction(n))
+        for (User *U : make_early_inc_range(G->users()))
+          if (auto *CB = dyn_cast<CallBase>(U); CB && CB->getCalledFunction() == G)
+            CB->eraseFromParent();
     // The pass's own first step (rules 16, 22, 24), so taint answers for the program the pass lowers.
     if (callsCqSurface(M))
       cq::calls::canonicalizeLibCalls(M);

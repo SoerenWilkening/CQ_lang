@@ -2177,15 +2177,15 @@ class ProbeBuild:
         w.mkdir(parents=True, exist_ok=True)
         ll = self.ins.rewrite()
         stubs = []
-        for name in ("@cq_phi", "@__cq_invert_begin", "@__cq_invert_end"):
+        markers = ("@cq_phi", "@__cq_invert_begin", "@__cq_invert_end", "@__cq_tape_begin", "@__cq_tape_end")
+        for name in markers:
             if name in self.mod.declares:
                 stubs.append(_stub_for(self.mod.declares[name], identity=False))
         for name, line in self.mod.declares.items():
             if name.startswith("@cq_theta_") or name.startswith("@cq_measure_"):
                 stubs.append(_stub_for(line, identity=True))
         # the stubs join the probe module in place of their declarations: one compile, not two
-        stubbed = {self.mod.declares[n] for n in ("@cq_phi", "@__cq_invert_begin", "@__cq_invert_end")
-                   if n in self.mod.declares}
+        stubbed = {self.mod.declares[n] for n in markers if n in self.mod.declares}
         stubbed |= {line for n, line in self.mod.declares.items()
                     if n.startswith("@cq_theta_") or n.startswith("@cq_measure_")}
         ll = "\n".join(ln for ln in ll.split("\n") if ln not in stubbed)

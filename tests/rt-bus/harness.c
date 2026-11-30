@@ -559,6 +559,154 @@ static void invert(void) {
   fr(h);
 }
 
+/* ---- tape regions (BACKEND_ABI §1.16, CR rule 5 Tape region, rule 17 Memory; cq-4xyix) ---- */
+#define KBEGIN(id) callv("cqrt_keep_begin", "void|i32", 1, U(id))
+#define KEND() callv("cqrt_keep_end", "void|", 0)
+#define KEEP32() ((int32_t)callv("cqrt_keep_i32", "i32|", 0))
+#define IVB() callv("cqrt_invert_begin", "void|", 0)
+#define IVE() callv("cqrt_invert_end", "void|", 0)
+#define STORECTL32(c, m, p, v) C4("cqrt_qram_store_i32_hl_controlled", "void|i32,i32,i64,i32", c, m, A(p), v)
+
+/* a: a region with a controlled store, then the same region inside cq_invert on the same tape: the cell and the slot are
+ * back, for control 0 and 1 */
+static uint32_t ta = 0x11223344;
+static void tape_a(int c) {
+  int32_t m = __cq_mem(), ctl = seed1(c), v = seed32(0xAABBCCDD);
+  KBEGIN(7);
+  STORECTL32(ctl, m, &ta, v);
+  KEND();
+  CHECK(ta == (c ? 0xAABBCCDDu : 0x11223344u));
+  IVB();
+  KBEGIN(7);
+  STORECTL32(ctl, m, &ta, v);
+  KEND();
+  CHECK(ta == (c ? 0xAABBCCDDu : 0x11223344u)); /* recorded, not applied */
+  IVE();
+  CHECK(ta == 0x11223344);
+  fr(v); /* not kept: a seed the caller frees (rule 5 Tape region) */
+  fr(ctl);
+}
+static void tape_a0(void) { tape_a(0); }
+static void tape_a1(void) { tape_a(1); }
+
+/* b: two stores to one cell, the second under a control that is not classical-valued (it reads 1 here) */
+static uint32_t tb = 0x01020304;
+static void tape_b(void) {
+  int32_t m = __cq_mem(), ctl = seed1(1), v1 = seed32(0x50), v2 = seed32(0x60);
+  ry1(ctl);
+  for (int inv = 0; inv < 2; ++inv) {
+    if (inv)
+      IVB();
+    KBEGIN(1);
+    STOREHL32(m, &tb, v1);
+    STORECTL32(ctl, m, &tb, v2);
+    KEND();
+    if (inv)
+      IVE();
+    __cqe_out_mem("tb", A(&tb), 4); /* QUANTUM cells (the control is): read from the bus */
+  }
+  fr(v1);
+  fr(v2);
+}
+
+/* c: a load copy on the tape (keep_<W>), overtaken by a store and un-copied, then the inverse region: every tape rail 0 */
+static uint32_t tc = 0x0000ABCD;
+static void tape_c(void) {
+  int32_t m = __cq_mem(), v = seed32(0x00FF0000), k = 0;
+  for (int inv = 0; inv < 2; ++inv) {
+    if (inv)
+      IVB();
+    KBEGIN(2);
+    int32_t kk = KEEP32();
+    CHECK(!inv || kk == k);
+    k = kk;
+    UNCHL32(k, m, &tc); /* the load into the tape rail */
+    STOREHL32(m, &tc, v);
+    UNCHL32(k, m, &tc); /* the un-copy, after the store overtook it */
+    KEND();
+    if (inv)
+      IVE();
+    CHECK(inv ? val(k) == 0 && tc == 0xABCD : val(k) == (0xABCD ^ 0x00FF0000u) && tc == 0x00FF0000u);
+  }
+  fr(v);
+}
+
+/* d: the inverse first, on fresh tape rails, then the forward region */
+static uint32_t td = 0x77;
+static void tape_d(void) {
+  int32_t m = __cq_mem(), v = seed32(0x5);
+  IVB();
+  KBEGIN(3);
+  STOREHL32(m, &td, v);
+  KEND();
+  IVE();
+  CHECK(td == 0); /* cells ^= v; slot <-> cells: the slot holds 0x77 ^ 5 */
+  KBEGIN(3);
+  STOREHL32(m, &td, v);
+  KEND();
+  CHECK(td == 0x77);
+  fr(v);
+}
+
+/* e: the forward region twice: the second store finds its slot non-zero and is applied as written */
+static uint32_t te = 0x30;
+static void tape_e(void) {
+  int32_t m = __cq_mem(), v = seed32(0x5);
+  for (int i = 0; i < 2; ++i) {
+    KBEGIN(4);
+    STOREHL32(m, &te, v);
+    KEND();
+  }
+  CHECK(te == (0x30 ^ 0x5)); /* slot <-> cells: cells = 0x30, slot = 5; cells ^= v */
+  fr(v);
+}
+
+/* f: each violation */
+static void v_keep_width(void) {
+  for (int i = 0; i < 2; ++i) {
+    KBEGIN(5);
+    if (i)
+      callv("cqrt_keep_i8", "i32|", 0);
+    else
+      KEEP32();
+    KEND();
+  }
+}
+static void v_keep_count(void) {
+  for (int i = 0; i < 2; ++i) {
+    KBEGIN(6);
+    if (!i)
+      KEEP32();
+    KEND();
+  }
+}
+static void v_keep_unbalanced(void) {
+  KEND();
+  KEEP32();
+}
+static void v_keep_free(void) {
+  KBEGIN(8);
+  int32_t k = KEEP32();
+  KEND();
+  fr(k);
+}
+
+/* g: a store in a cq_invert region with no tape region open: a flush point, a fresh slot, kept (as before) */
+static uint32_t tg = 0x42;
+static void tape_g(void) {
+  int32_t m = __cq_mem(), h = seed32(9), v = seed32(0x100);
+  KBEGIN(9); /* a closed tape region changes nothing after it */
+  KEND();
+  IVB();
+  SWAPHL32(m, &g, h);
+  STOREHL32(m, &tg, v);
+  CHECK(g == 9 && tg == 0x100); /* the swap before it applied at once */
+  IVE();
+  CHECK(g == 9 && tg == 0x100);
+  SWAPHL32(m, &g, h);
+  fr(h);
+}
+
 /* An INPUT effect entry under a control that is not classical-valued: its bytes are bus stores (rt_tape.h, qstore):
  * the cells QUANTUM, one kept slot per cell, no host write; where the control reads 0 the cells keep their value. */
 static unsigned char inbuf[8] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7};
@@ -683,7 +831,8 @@ int main(int argc, char **argv) {
       S(v_second_bus), S(v_bad_bus), S(v_no_bus), S(v_sized_bus), S(v_other_width_bus), S(v_addr_width), S(v_value_width), S(v_store_unc),
       S(v_swap_alias), S(v_retired), S(widths), S(alloc), S(clones), S(clone_bad_kind), S(shots), S(invert),
       S(effect_qstore_1), S(effect_qstore_0), S(effect_cstore), S(cell_ops), S(v_cell_free), S(v_cell_bus), S(v_cell_tape),
-      S(v_cell_result), S(v_cell_overlap), S(cell_both_read),
+      S(v_cell_result), S(v_cell_overlap), S(cell_both_read), S(tape_a0), S(tape_a1), S(tape_b), S(tape_c), S(tape_d),
+      S(tape_e), S(v_keep_width), S(v_keep_count), S(v_keep_unbalanced), S(v_keep_free), S(tape_g),
   };
   if (argc != 2)
     return 2;

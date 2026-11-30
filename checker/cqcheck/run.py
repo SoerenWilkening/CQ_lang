@@ -84,7 +84,8 @@ RunResult fields (JSON-serializable):
               pattern of the double; w and v are the Ry target's type and value at the gate
   kept        the exit event's live rails [{"h", "w", "v", "role"}] as rows: a row with "n" and "step" stands
               for n rails of one width, value, role and known flag (cqcheck.kept, cq-pckdl), the tape slots of bus stores
-              (role tape_slot) and overtaken load copies (role overtaken) among them; each also has
+              (role tape_slot), tape region rails (role tape_keep, ABI §1.16) and overtaken load copies (role overtaken)
+              among them; each also has
               "known" (classical-valued, BACKEND_ABI §0) and the roles of rt/core.c's header (store_kept,
               fenv_flags, fenv_mode among them, cq-tt2j; a_K, kept_ak_module, cq-1leyz; n>K2, kept_k2_module, cq-0ldab, cq-dl7da); a rail a handle-returning function returns
               also has "result": true (cq-tt2j)
