@@ -908,7 +908,13 @@ static long iv_depth;
  * F(g) = s, so g = F^-1(s) (F is a bijection), and its trace lines are the region's. Each run records the in-place updates
  * it makes (__cqo_rupd, __cqo_rcell: the operation and its operand); the next start is s with those updates undone, last
  * first: F^-1(s) when no operand depends on the start, else a closer guess (each round fixes one more step of the
- * dependence; RI_ROUNDS bounds them). A region with no update ends after its one run, as before.
+ * dependence; RI_ROUNDS bounds them). These rounds need not converge: an operand or a branch that reads a value the
+ * region updated before it can make the guesses cycle (cq-stohd: `if (pick) m ^= 5; pick ^= (m == 5);`). When a guess
+ * repeats or RI_ROUNDS pass, the search walks the orbit of s instead: runs from s, F(s), F(F(s)), ... until one ends at
+ * s; the start of that run is F^-1(s). This is exact for every bijection F and takes at most the length of s's cycle,
+ * which is at most the number of values the region's registers and cells can take (an exhaustive search over that
+ * domain takes as many runs); RI_ORBIT bounds it. Every exit is a run from g that ended at s (F(g) = s, checked), or
+ * the sample ends with a region-inverse note. A region with no update ends after its one run, as before.
  * Between two runs the run's effects are put back: the program's stores, memsets and copies (ri_undo; not the frames of the
  * region's callees, dead at its end), its trace lines (ri_tb), its stdout, its heap blocks (the arena and the heap
  * table), the theta reaches and the T2 counts. Not put back: host calls (their stand-ins are deterministic).
@@ -950,7 +956,8 @@ static int tp_in(const void *p, uint64_t n) {
 #define RI_MAX 32          /* regions open at once */
 #define RI_REGS 64         /* registers (SSA) per region */
 #define RI_CELLS 64        /* cells per region */
-#define RI_ROUNDS 64       /* runs of one region instance */
+#define RI_ROUNDS 64       /* guess rounds of one region instance */
+#define RI_ORBIT 4096      /* orbit runs of one region instance, after the guess rounds */
 #define RI_TB ((size_t)256 << 20)
 #define RI_UL ((size_t)256 << 20)
 #define RI_EV ((size_t)1 << 20)
@@ -963,6 +970,8 @@ typedef struct { int who; int kind; uint64_t o; int who2; } ri_ev;
 typedef struct {
     int loop;                 /* the region has its __cqo_rend: it can run again */
     int round;
+    int orbit;                /* runs from s, F(s), ... so far (0: the guess rounds) */
+    uint64_t gh[RI_ROUNDS];   /* the guess rounds' starts, hashed: a repeat ends them */
     size_t tb0, ul0, ev0;
     uintptr_t sp;             /* the stack below it holds the frames of the region's callees */
     off_t out0;               /* the program's stdout file at the begin */
@@ -1069,7 +1078,7 @@ static void ri_fail(ri_inst *I, const char *why) { if (!I->fail) I->fail = why; 
 static void ri_push(uintptr_t sp) {
     if (ri_depth == RI_MAX) { note("internal cq_invert regions nested deeper than %d", RI_MAX); _exit(95); }
     ri_inst *I = &ri[ri_depth];
-    I->loop = 0, I->round = 0;
+    I->loop = 0, I->round = 0, I->orbit = 0;
     I->tb0 = ri_tb_n, I->ul0 = ri_ul_n, I->ev0 = ri_ev_n;
     I->sp = sp;
     /* its size, not the offset: fd 1 is O_APPEND and emit_stdout truncates it per sample (the offset stays past the end) */
@@ -1211,6 +1220,36 @@ static int ri_guess(ri_inst *I) {
     return same;
 }
 
+static uint64_t ri_ghash(ri_inst *I) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < I->nreg; ++i) h = (h ^ I->reg[i].g) * 1099511628211ull;
+    for (int i = 0; i < I->ncell; ++i) h = (h ^ I->cell[i].g) * 1099511628211ull;
+    return h;
+}
+/* After ri_guess: a start the guess rounds took before (they cycle) or the last round turns to the orbit, from s. */
+static void ri_repeat(ri_inst *I) {
+    int rep = I->round + 1 >= RI_ROUNDS;
+    uint64_t h = ri_ghash(I);
+    for (int r = 0; r <= I->round; ++r) rep |= I->gh[r] == h;
+    if (!rep) return;
+    for (int i = 0; i < I->nreg; ++i) I->reg[i].g = I->reg[i].s;
+    for (int i = 0; i < I->ncell; ++i) I->cell[i].g = I->cell[i].s;
+    I->orbit = 1;
+}
+/* The next start after a run from g that did not end at s (above: guess rounds, then the orbit of s). */
+static void ri_next(ri_inst *I) {
+    if (!I->orbit) {
+        I->gh[I->round] = ri_ghash(I);
+        ri_guess(I);
+        ri_repeat(I);
+        return;
+    }
+    if (I->orbit++ >= RI_ORBIT)
+        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
+    for (int i = 0; i < I->nreg; ++i) I->reg[i].g = I->reg[i].cur;   /* F(g) */
+    for (int i = 0; i < I->ncell; ++i) I->cell[i].g = I->cell[i].cur;
+}
+
 /* Put the run's effects back; the region runs again from its header, from the guess ri_guess made. */
 static void ri_again(ri_inst *I) {
     ri_rewind(I->ul0, I->sp);
@@ -1249,9 +1288,11 @@ static int ri_cut(void) {
     if (!I->jbset) return 0;
     if (I->fail) ri_die(I, 0);
     if (I->round == 0) I->ofl = I->nfl;
+    if (I->orbit)   /* a cut run of the orbit has no F(g) to go on from */
+        ri_die(I, "F(s*) != s: a run of the orbit of s is cut at K (CR rule 14)");
+    I->gh[I->round] = ri_ghash(I);
     if (ri_guess(I)) return 0;
-    if (I->round + 1 >= RI_ROUNDS)
-        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
+    ri_repeat(I);
     ri_again(I);
     return 1;
 }
@@ -1272,9 +1313,7 @@ int32_t __cqo_rend(void) {
     if (I->round == 0 && I->ofl > 0 && I->evfl > 0)
         ri_die(I, "unimplemented: a register updated in place both before and after a flush point of a cq_invert region");
     if (I->childfl) ri_die(I, "unimplemented: a flush point inside a nested region of a cq_invert region that runs again");
-    if (I->round + 1 >= RI_ROUNDS)
-        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
-    ri_guess(I);
+    ri_next(I);
     ri_again(I);
     return 1;
 }

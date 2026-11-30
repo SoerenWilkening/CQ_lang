@@ -64,9 +64,8 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # (owed, CR §8): a note, and it FAILS against the full reversal.
            "region_operand.O1.ll": ["rop_xor", "rop_bfirst", "rop_add"],   # cq-unjzy: the operand read after the end
            "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit
-           # cq-8dhs6: KEPT_ONLY_BEHIND_D below. Its entries ikc_fwd and ikc_load are owed to the §6 run: the C oracle's
-           # F^-1(s) search (cqo_rt.c) does not converge on them (cq-stohd)
-           "invert_kept_cell.O1.ll": [],
+           # cq-8dhs6: KEPT_ONLY_BEHIND_D below; cq-stohd: the C oracle's F^-1(s) walks the orbit of s (MUTANTS below)
+           "invert_kept_cell.O1.ll": ["ikc_fwd", "ikc_load"],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
            "invert_chain.O1.ll": ["inv_chain"],   # cq-avqv3: a table twin undoes a rule 6 chain readers first
            "dup_begin.O1.ll": ["p_dup"],
@@ -76,6 +75,10 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
 # test (`and i1` of two `icmp uge`); the arm d = 1 is the in-place form. A kept store on the path d = 1 runs forward
 # inside a cq_invert region and leaves garbage; the §6 checker misses it on ikc_load (it runs basis states).
 KEPT_ONLY_BEHIND_D = {"invert_kept_cell.O1.ll": re.compile(r"@(?:fwd|load|__cq_q_(?:fwd|load)_\w+)\(")}
+# cq-stohd: the oracle is not vacuous. (probe, entry, the region's callee, a line of its lowered body): the region calls
+# a copy of the callee without that in-place update (ikc_load: `left ^= pick`), the forward call keeps the original, so
+# the lowered program is F(G^-1(s)) != s where pick is 1; `cqcheck user` must FAIL.
+MUTANTS = [("invert_kept_cell.O1.ll", "ikc_load", "load", re.compile(r"\n  call void @cqrt_copy_i1\(i32 %\d+, i32 %\d+\)"))]
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(|call void asm")
 ERRORS = {}
 MARKER = re.compile(r"call void @(?:__cq|cqrt)_invert_(begin|end)\(")
@@ -173,6 +176,23 @@ def main() -> int:
                 why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
             failures += bool(why)
             print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
+
+    for name, e, fn, line in MUTANTS:
+        if a.entry and e not in a.entry:
+            continue
+        text = (out / name.replace(".O1.ll", ".lowered.ll")).read_text()
+        f, entry = body(text, fn), body(text, e)
+        mut_f = line.sub("", f.replace(f"@{fn}(", f"@{fn}_mut(", 1), count=1)
+        mut_e = entry.replace(f"call fastcc void @{fn}(", f"call fastcc void @{fn}_mut(", 1)
+        why = [] if mut_f != f.replace(f"@{fn}(", f"@{fn}_mut(", 1) and mut_e != entry else ["the mutation did not apply"]
+        mutant = out / f"mutant_{e}.lowered.ll"
+        mutant.write_text(text.replace(entry, mut_e) + "\n" + mut_f + "\n")
+        c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(PROBES / name), "--lowered", str(mutant),
+                            "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
+        if "FAIL: the lowered program differs" not in c.stdout + c.stderr:
+            why.append("cqcheck user does not reject it: " + (c.stdout + c.stderr).strip()[-1000:])
+        failures += bool(why)
+        print(f"{'ok' if not why else 'FAIL':4} mutant {e} (rejected)" + "".join("\n     " + x for x in why))
     print("FAIL" if failures else "ok", f"({failures} failing)")
     return 1 if failures else 0
 

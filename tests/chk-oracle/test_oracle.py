@@ -1946,6 +1946,111 @@ unsigned kguess(unsigned a0, double ta, unsigned b0, double tb, unsigned m) {
         self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(2, False)], r.loops)
 
 
+class InvertOrbit(unittest.TestCase):
+    """cq-stohd (CR rule 17, The reference of §6): F⁻¹(s) where an update's operand or a branch reads a value the region
+    updated before it. The guess rounds can cycle there; the oracle then walks the orbit of s (cqo_rt.c "cq_invert
+    regions"). Each entry returns the cells or registers right after the end: F⁻¹(s), checked against a brute-force
+    inverse of the C region."""
+
+    SRC = """
+typedef struct { unsigned char m; bool left, pick; } node;
+const unsigned char W[3] = {5, 9, 12};
+/* bus cells: the operand of left's update reads the m the region made */
+__attribute__((noinline)) static void add_then_test(node *x) {
+    x->m += 3 * x->left;
+    x->left ^= (x->m == 7);
+}
+int earlier(int m, int l, double t) {
+    node x = {(unsigned char)m, (bool)l, 0};
+    cq_theta(&x.m, t); cq_theta(&x.left, t);
+    cq_invert_begin(); add_then_test(&x); cq_invert_end();
+    return cq_measure(x.m) | cq_measure(x.left) << 8;
+}
+/* eff-invert ikc_load's region on bus cells: the branch reads pick, which the region updates; pick's operand reads m */
+__attribute__((noinline)) static void step(node *x) {
+    if (x->pick) x->m ^= 5;
+    x->left ^= x->pick;
+    x->pick ^= (x->m == 5);
+}
+int branch(int m, int l, int p, double t) {
+    node x = {(unsigned char)m, (bool)l, (bool)p};
+    cq_theta(&x.m, t); cq_theta(&x.left, t); cq_theta(&x.pick, t);
+    cq_invert_begin(); step(&x); cq_invert_end();
+    return cq_measure(x.m) | cq_measure(x.left) << 8 | cq_measure(x.pick) << 9;
+}
+/* the same in a classically bounded loop (a call per trip: -O1 would keep the cells in registers across the trips,
+   their stores then kept stores, flush points) */
+__attribute__((noinline)) static void stepw(node *x, unsigned char w) {
+    if (x->pick) x->m ^= w;
+    x->pick ^= (x->m == w);
+}
+__attribute__((noinline)) static void steps(node *x, int n) {
+    for (int i = 0; i < n; i++) stepw(x, W[i]);
+}
+int loop(int m, int p, int n, double t) {
+    node x = {(unsigned char)m, 0, (bool)p};
+    cq_theta(&x.m, t); cq_theta(&x.pick, t);
+    cq_invert_begin(); steps(&x, n); cq_invert_end();
+    return cq_measure(x.m) | cq_measure(x.pick) << 9;
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.o1 = compile_c("invorbit", "#include <stdbool.h>\n" + cls.SRC)
+        cls.sp = spec("invorbit", "int earlier(int,int,double);int branch(int,int,int,double);"
+                                  "int loop(int,int,int,double)",
+                      [("earlier", ["int", "int", "double"]), ("branch", ["int", "int", "int", "double"]),
+                       ("loop", ["int", "int", "int", "double"])])
+
+    def ret(self, call, args):
+        r = oracle.run_samples(self.o1, self.sp, [{"call": call, "args": args}])[0]
+        self.assertFalse(r.failed, (r.reason, r.notes))
+        return int(next(e["v"] for e in r.events if e["ev"] == "ret"), 16)
+
+    @staticmethod
+    def inverse(f, s, domain):
+        pre = [x for x in domain if f(x) == s]
+        assert len(pre) == 1, (s, pre)
+        return pre[0]
+
+    def test_operand_reads_an_earlier_update(self):
+        def f(x):
+            m, l = x
+            m = (m + 3 * l) & 0xFF
+            return m, l ^ (m == 7)
+        dom = [(m, l) for m in range(256) for l in (0, 1)]
+        for s in [(7, 0), (7, 1), (10, 1), (4, 0), (0, 1)]:
+            m, l = self.inverse(f, s, dom)
+            self.assertEqual(self.ret(0, [i32(s[0]), i32(s[1]), HALF]), m | l << 8, s)
+
+    def test_branch_the_region_changes(self):
+        def step(x):
+            m, l, p = x
+            if p:
+                m ^= 5
+            l ^= p
+            return m, l, p ^ (m == 5)
+        dom = [(m, l, p) for m in range(256) for l in (0, 1) for p in (0, 1)]
+        for s in [(0, 0, 1), (5, 1, 0), (0, 1, 1), (5, 0, 1), (7, 1, 1)]:
+            m, l, p = self.inverse(step, s, dom)
+            self.assertEqual(self.ret(1, [i32(s[0]), i32(s[1]), i32(s[2]), HALF]), m | l << 8 | p << 9, s)
+
+    def test_loop_of_updates(self):
+        W = [5, 9, 12]
+        def steps(x, n):
+            m, p = x
+            for i in range(n):
+                if p:
+                    m ^= W[i]
+                p ^= m == W[i]
+            return m, p
+        dom = [(m, p) for m in range(256) for p in (0, 1)]
+        for s, n in [((0, 1), 3), ((12, 0), 3), ((9, 1), 2), ((5, 0), 1), ((4, 1), 3)]:
+            m, p = self.inverse(lambda x: steps(x, n), s, dom)
+            self.assertEqual(self.ret(2, [i32(s[0]), i32(s[1]), i32(n), HALF]), m | p << 9, (s, n))
+
+
 class TapeRegions(unittest.TestCase):
     """cq-4xyix (CR rule 5 Tape region, rule 17 Memory): inside cq_tape_begin(id)/cq_tape_end() a store is the gate
     `slot <-> cells; cells ^= v` on tape id's slot, forward too, and inside a cq_invert region no flush point but an update

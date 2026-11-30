@@ -795,7 +795,10 @@ public:
           work.push_back(C->getArgOperand(0));
         continue;
       }
-      if (isa<BinaryOperator>(v) || isa<CastInst>(v) || isa<UnaryOperator>(v) || isa<FreezeInst>(v))
+      // `icmp ne y, z`: rule 5's xor_i1 step of a _Bool cell (pass InPlace.cpp boolXor; classifyRegions models it)
+      auto *Cmp = dyn_cast<ICmpInst>(v);
+      if (isa<BinaryOperator>(v) || isa<CastInst>(v) || isa<UnaryOperator>(v) || isa<FreezeInst>(v) ||
+          (Cmp && Cmp->getPredicate() == CmpInst::ICMP_NE))
         for (const Value *o : cast<Instruction>(v)->operands())
           work.push_back(o);
     }
