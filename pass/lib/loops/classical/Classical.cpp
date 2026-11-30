@@ -684,10 +684,12 @@ void Unit::planRegionRegisters(Loop &L) {
   // trip rails read the register's rail and would be undone by the reverse loop after later trips changed it. The view is
   // planned no more (the loop lowers as before).
   DominatorTree &DT = sh.dt(F);
-  for (auto it = viewCarried.begin(); it != viewCarried.end();) {
+  for (PHINode &hp : header->phis()) {   // IR order: the output is deterministic
+    auto it = viewCarried.find(&hp);
+    if (it == viewCarried.end())
+      continue;
     const PHINode *vp = it->first;
     Value *R = it->second;
-    ++it;
     SmallPtrSet<const Value *, 8> chainV{vp};
     for (auto &[v, vw] : sh.views)
       if (vw.rail == R && isa<Instruction>(v) && L.contains(cast<Instruction>(v)))
