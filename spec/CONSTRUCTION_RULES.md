@@ -1421,16 +1421,32 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       `p` and a zero-initialised constant cell of the loaded type, with no branch. A store to
       such an object stays the plain instruction when no quantum predicate is in scope at it.
       An object is host-resident iff it is
-      (a) a global with `isConstant()`; or
+      (a) a global with `isConstant()`;
       (b) an `alloca` with an untainted size whose every transitive user, through such
       `getelementptr`s, is: a load; a store THROUGH it of an untainted value with no quantum predicate in scope; a lifetime or
       debug intrinsic; an `icmp`; or a memory intrinsic with an untainted length and no quantum
       predicate in scope that writes it (`memset` of an untainted byte, a copy from a
-      host-resident source) or reads it into a host-resident destination.
+      host-resident source) or reads it into a host-resident destination; or
+      (c) a global with local linkage (`internal`, `private`) and an initializer that is not
+      `isConstant()`, whose every transitive user in the module, through such `getelementptr`s
+      (a constant-expression `getelementptr` of it is one), is a user (b) lists, under (b)'s
+      conditions.
       Any other user makes the `alloca` bus-resident. The test is local to one lowered function
       body (asked per clone) and is one monotone fixpoint with taint (rule 3): every `alloca`
       starts host-resident, a failing user demotes it, its loads become rails, and the test
-      repeats. Rules 23 and 24 each add one case. The bytes of a host-resident object are on
+      repeats. For (c) the test is the module's, in the same fixpoint: a user's conditions are
+      asked in every clone of its function, and one clone in which an index or the stored
+      value is tainted or a quantum predicate is in scope at the user (in a `_ctl` clone always)
+      demotes the global in every clone. The clones asked are those reached from a function's
+      own symbol, a `-cq-roots` clone, or a table clone of a function the module takes the
+      address of or a root list names (rule 27); a table clone of any other function, and a
+      clone only it reaches, has no caller in view and is not asked. A plain store into a (c)
+      global is not a template on SSA values (rule 19: its callee under a quantum predicate is
+      the `_ctl` clone, whose store then demotes the global), and a load of a (c) global that
+      some instruction writes places a twin as a bus load does (rule 18: the twin reads it
+      again). A global with external
+      linkage is bus-resident unless (a): another module may store anything into it.
+      Rules 23 and 24 each add one case. The bytes of a host-resident object are on
       the bus all the same: an access that reaches them any other way reads HOST cells.
     - **Address arithmetic.** A `getelementptr` with a tainted base or index is 64-bit template
       arithmetic into an address rail: each tainted index brought to `i64` (`sext_<W>_to_i64`
