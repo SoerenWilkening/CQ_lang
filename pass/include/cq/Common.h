@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -82,4 +83,11 @@ public:
   FrozenInput &operator=(const FrozenInput &) = delete;
 };
 uint64_t frozenEpoch(const llvm::Function &F);
+// cq-4xyix (CR rule 5 Tape region): the instructions of F that lie between a call of `begin` and its matching call of
+// `end` in F's IR: some path from the entry reaches them with more begins than ends (an end at depth 0 closes nothing).
+// The markers themselves are not in it. Empty when F calls no `begin`.
+void markerRegion(const llvm::Function &F, llvm::StringRef begin, llvm::StringRef end,
+                  llvm::SmallPtrSetImpl<const llvm::Instruction *> &in);
+// The same for CQ.h's __cq_tape_begin / __cq_tape_end in the IR the compiler receives (the walker's original function).
+bool inTapeRegion(const llvm::Instruction &I);
 }

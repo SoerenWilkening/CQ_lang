@@ -1383,7 +1383,7 @@ bool dropStreamOutput(Function &F) {
 
 bool isCqSurface(StringRef name) {
   return name.starts_with("cq_theta_") || name.starts_with("cq_measure_") || name == "cq_phi" ||
-         name == "__cq_invert_begin" || name == "__cq_invert_end";
+         name == "__cq_invert_begin" || name == "__cq_invert_end" || name == "__cq_tape_begin" || name == "__cq_tape_end";
 }
 
 // Q2 (c): a reference to a declared clone of a linked lowered library.
@@ -1824,6 +1824,7 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
     // 5'. CR rule 6's in-place update (cq-2h7xa): on the placed clean-ups, twins included.
     cq::fuseInPlaceUpdates(M);
     // 5''. CR rule 9 (cq-eo3vg): a controlled _hl load copy only the select under its own control reads, uncontrolled.
+    cq::keepLoads(M);   // cq-4xyix: rule 5 Tape region's overtaken load copies
     cq::relaxLoads(M);
     // 5a. Rule 27 (owner ruling 2026-11-21): the address of a listed function taken here is the original library's, and the
     // row a call through it reaches is the lowered library's, registered by that library's constructor. A reference to the

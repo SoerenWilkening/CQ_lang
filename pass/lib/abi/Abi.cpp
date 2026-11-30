@@ -476,6 +476,9 @@ const CoreInfo kCores[] = {
     {Core::Add, "add", WidthUse::Any, false, false, false, false},
     {Core::Sub, "sub", WidthUse::Any, false, false, false, false},
     {Core::Cell, "cell", WidthUse::Any, false, false, false, false},
+    {Core::KeepBegin, "keep_begin", WidthUse::None, false, false, false, false},
+    {Core::KeepEnd, "keep_end", WidthUse::None, false, false, false, false},
+    {Core::Keep, "keep", WidthUse::Any, false, false, false, false},
 };
 
 const CoreInfo &coreInfo(Core op) {
@@ -554,6 +557,8 @@ std::string cloneName(const CloneSpec &s) {
     n += "_rm";
   else if (s.rm == 2)
     n += "_rmq";
+  if (s.keep)
+    n += "_keep";
   if (s.table)
     n += "_t";
   if (s.ctl)
@@ -576,6 +581,7 @@ std::optional<CloneSpec> parseCloneImpl(StringRef sym) {
   if (n && t[n - 1] == "pure") { s.pure = true; --n; }
   if (n && t[n - 1] == "ctl") { s.ctl = true; --n; }
   if (n > 1 && t[n - 1] == "t" && (isMask(t[n - 2]) || t[n - 2] == "v")) { s.table = true; --n; }
+  if (n > 1 && t[n - 1] == "keep") { s.keep = true; --n; }   // cq-4xyix (rule 5 Tape region)
   // §1.4 (owner 2026-11-12, cq-a9ij3): the mode words, after the mask or the bounds.
   if (n > 1 && (t[n - 1] == "rm" || t[n - 1] == "rmq") &&
       (isMask(t[n - 2]) || t[n - 2] == "v" || allDigits(t[n - 2]) ||
@@ -771,6 +777,9 @@ llvm::FunctionCallee declare(llvm::Module &M, const CoreSpec &s) {
   case Core::Pop: ret = i32; break;
   case Core::InvertBegin:
   case Core::InvertEnd: break;
+  case Core::KeepBegin: a.push_back(i32); break;   // (id)
+  case Core::KeepEnd: break;
+  case Core::Keep: ret = h; break;                 // () -> h
   case Core::Cell: ret = h; a.append({h, llvm::Type::getInt64Ty(C)}); break;   // (m, addr) -> h
   }
   return declareChecked(M, coreName(s), llvm::FunctionType::get(ret, a, false));

@@ -429,7 +429,7 @@ private:
     if (S.kind != Kind::Clone || S.unc)
       return false;
     const abi::CloneSpec &C = *S.clone;
-    return C.fn == Twin.fn && C.mask == Twin.mask && C.bounds == Twin.bounds && C.ctl == Twin.ctl;
+    return C.fn == Twin.fn && C.mask == Twin.mask && C.bounds == Twin.bounds && C.ctl == Twin.ctl && C.keep == Twin.keep;
   }
 
   bool isForwardCloneResult(const Value *V, const abi::CloneSpec &Twin) {
@@ -813,6 +813,10 @@ private:
   }
 
   void memoryRails() {
+    // cq-4xyix (CR rule 5 Tape region): there a store's value and control rails follow their producers.
+    std::optional<abi::CloneSpec> self = abi::parseClone(F.getName());
+    SmallPtrSet<const Instruction *, 32> tape;
+    markerRegion(F, "cqrt_keep_begin", "cqrt_keep_end", tape);
     for (const Instruction &I : instructions(F)) {
       auto *CB = dyn_cast<CallBase>(&I);
       const Sig *Sg = CB ? &Sigs.get(*CB) : nullptr;
@@ -826,7 +830,7 @@ private:
           report("freed-overtaken-copy", "cqrt_free of a load copy a memory version change overtook (rule 5)", I);
         continue;
       }
-      if (Sg->core->op != abi::Core::QramStore)
+      if (Sg->core->op != abi::Core::QramStore || (self && self->keep) || tape.count(&I))
         continue;
       SmallVector<const Value *, 2> kept{CB->getArgOperand(CB->arg_size() - 1)};
       if (Sg->core->ctl)
@@ -920,6 +924,12 @@ private:
         bool opaque = false, matched = false, anyFwd = false;
         for (const Value *R : roots) {
           const CallBase *Fwd = asCallTo(R, S.fwd);
+          // cq-4xyix (BACKEND_ABI §1.16): a load XORed into a tape rail is the load's _unc spelling on cqrt_keep_<W>'s rail.
+          if (auto *K = dyn_cast<CallBase>(R); !Fwd && K && Sigs.get(*K).kind == Kind::Core && Sigs.get(*K).core &&
+                                               Sigs.get(*K).core->op == abi::Core::Keep) {
+            matched = true;
+            continue;
+          }
           if (!Fwd) {
             opaque |= !traceable(R);
             continue;

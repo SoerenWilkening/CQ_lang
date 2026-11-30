@@ -2388,6 +2388,9 @@ struct Uncompute::Impl {
     if (r.creator != kNone && info[r.creator].kind == RecKind::BusLoad &&
         overtakenAt(records[r.creator].forward, B.GetInsertBlock(), B.GetInsertPoint())) {
       r.role = Role::Overtaken;
+      // cq-4xyix (CR rule 5 Tape region): keepLoads makes such a copy inside a tape region the tape's next rail.
+      CallInst *fwd = records[r.creator].forward;
+      fwd->setMetadata("cq.overtaken", MDNode::get(fwd->getContext(), {}));
       return &*std::prev(B.GetInsertPoint());
     }
     return emitRelease(g, B);
@@ -5464,8 +5467,83 @@ bool cellReadOnly(const Use &U, const SmallPtrSetImpl<CallInst *> &uncs) {
 }
 } // namespace
 
+// cq-4xyix (CR rule 5 Tape region, BACKEND_ABI §1.10, §1.16): inside a tape region (between cqrt_keep_begin and
+// cqrt_keep_end in the lowered function, or anywhere in a `_keep` clone) a load copy a memory version change overtook is
+// the open tape's next rail: `h = cqrt_keep_<W>()` at the load's position, the load XORed into it by the load's own
+// `_unc` spelling (h ^= the cells, the forward's operands), and no cqrt_free of it. Elsewhere the mark goes.
+static bool inKeepClone(const Function &F) {
+  std::optional<abi::CloneSpec> s = abi::parseClone(F.getName());
+  return s && s->keep;
+}
+
+void keepLoads(Module &M) {
+  for (Function &F : M) {
+    SmallVector<CallInst *, 4> marked, kept;
+    for (Instruction &I : instructions(F))
+      if (auto *c = dyn_cast<CallInst>(&I); c && c->getMetadata("cq.overtaken"))
+        marked.push_back(c);
+      else if (c && c->getMetadata("cq.keep"))
+        kept.push_back(c);
+    // A kept a_K in a tape region (rule 14, loops-cutoff tapeKeptAK): its |0> rail is the tape's next rail.
+    for (CallInst *c : kept) {
+      std::optional<abi::CoreSpec> s = abi::parseCore(c->getCalledFunction()->getName());
+      if (!s || s->op != abi::Core::Alloc)
+        internalError("uncompute: a tape a_K that is no cqrt_alloc", c);
+      CallInst *h = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Keep, s->w}), {}, "", c->getIterator());
+      h->takeName(c);
+      c->replaceAllUsesWith(h);
+      Function *old = c->getCalledFunction();
+      c->eraseFromParent();
+      if (old->use_empty())
+        old->eraseFromParent();
+    }
+    if (marked.empty())
+      continue;
+    SmallPtrSet<const Instruction *, 32> in;
+    bool all = inKeepClone(F);
+    if (!all)
+      markerRegion(F, "cqrt_keep_begin", "cqrt_keep_end", in);
+    for (CallInst *c : marked) {
+      c->setMetadata("cq.overtaken", nullptr);
+      if (!all && !in.count(c))
+        continue;
+      std::optional<abi::CoreSpec> s = abi::parseCore(c->getCalledFunction()->getName());
+      if (!s || s->op != abi::Core::QramLoad || s->unc)
+        internalError("uncompute: an overtaken load copy that is no forward bus load", c);
+      CallInst *h = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Keep, s->w}), {}, "", c->getIterator());
+      abi::CoreSpec us = *s;
+      us.unc = true;
+      SmallVector<Value *, 4> args{h};
+      args.append(c->arg_begin(), c->arg_end());
+      CallInst::Create(abi::declare(M, us), args, "", c->getIterator())->setCallingConv(c->getCallingConv());
+      h->takeName(c);
+      c->replaceAllUsesWith(h);
+      SmallVector<CallInst *, 2> frees;
+      for (User *u : h->users())
+        if (auto *fr = dyn_cast<CallInst>(u); fr && fr->getCalledFunction() && fr->getCalledFunction()->getName() == "cqrt_free")
+          frees.push_back(fr);
+      for (CallInst *fr : frees)
+        fr->eraseFromParent();   // a tape rail is never freed (one path freed the copy, another overtook it)
+      Function *old = c->getCalledFunction();
+      c->eraseFromParent();
+      if (old->use_empty())
+        old->eraseFromParent();
+    }
+  }
+}
+
 void relaxLoads(Module &M) {
   for (Function &F : M) {
+    std::optional<SmallPtrSet<const Instruction *, 32>> keepIn;
+    auto tape = [&](const Instruction *I) {
+      if (inKeepClone(F))
+        return true;
+      if (!keepIn) {
+        keepIn.emplace();
+        markerRegion(F, "cqrt_keep_begin", "cqrt_keep_end", *keepIn);
+      }
+      return keepIn->count(I) != 0;
+    };
     // mark -> (forwards, un-copies), in program order
     MapVector<MDNode *, std::pair<SmallVector<CallInst *, 2>, SmallVector<CallInst *, 2>>> groups;
     for (Instruction &I : instructions(F))
@@ -5481,6 +5559,10 @@ void relaxLoads(Module &M) {
       for (CallInst *c : uncs)
         c->setMetadata("cq.relax", nullptr);
       if (!ok)
+        continue;
+      // cq-4xyix (CR rule 5 Tape region): there every bus access under a quantum predicate is the _controlled form, rule 9's
+      // merge load included: a controlled copy is neither the uncontrolled load nor the cell handle.
+      if (abi::parseCore(fwds[0]->getCalledFunction()->getName())->ctl && tape(fwds[0]))
         continue;
       // Rule 20 (owner 2026-11-30, cq-iyl1a): the copy is the cell handle when every reader of it (the forward's and each
       // un-copy's handle, a popped one included) reads it only; no copy, no _unc, no free.

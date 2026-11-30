@@ -117,6 +117,15 @@ CallInst *byteLoad(LoweringContext &ctx, Value *c, Operand addr) {
   if (c)
     args.push_back(c);
   args.append({mem(ctx), addr.v});
+  // cq-4xyix (CR rule 5 Tape region): the byte copy, which its store overtakes, is the tape's next rail, the load XORed in.
+  if (spine::tapeAt(ctx)) {
+    CallInst *h = ctx.emitCore(abi::CoreSpec{abi::Core::Keep, W8}, {});
+    s.unc = true;
+    args.insert(args.begin(), h);
+    ctx.emitCore(s, args);
+    ctx.unc().recordExternal(h, Role::Tape);
+    return h;
+  }
   CallInst *h = ctx.emitCore(s, args);
   ctx.unc().recordExternal(h, Role::Kept);
   return h;
@@ -124,7 +133,7 @@ CallInst *byteLoad(LoweringContext &ctx, Value *c, Operand addr) {
 
 CallInst *byteStore(LoweringContext &ctx, Value *c, Operand addr, Value *v) {
   abi::CoreSpec s{abi::Core::QramStore, W8, /*ctl=*/c != nullptr, /*hl=*/!addr.handle};
-  Value *k = keptControl(ctx, c, v);
+  Value *k = spine::tapeAt(ctx) ? c : keptControl(ctx, c, v);   // cq-4xyix: a tape region keeps no control rail
   SmallVector<Value *, 4> args;
   if (k)
     args.push_back(k);
@@ -143,6 +152,17 @@ CallInst *byteStore(LoweringContext &ctx, Value *c, Operand addr, Value *v) {
 Value *bytePredicate(LoweringContext &ctx, Value *n, Value *j, Value *c) {
   abi::TemplateSpec g = ugtHl();
   CallInst *p = rawTemplate(ctx, g, {n, j});
+  // cq-4xyix (CR rule 5 Tape region): the byte's kept predicate is the tape's next rail, p_j (and c) XORed in.
+  if (spine::tapeAt(ctx)) {
+    CallInst *t = ctx.emitCore(abi::CoreSpec{abi::Core::Keep, W1}, {});
+    ctx.unc().recordExternal(t, Role::Tape);
+    if (c)
+      ctx.emitCore(abi::CoreSpec{abi::Core::AndI1}, {p, c, t});
+    else
+      ctx.emitCore(abi::CoreSpec{abi::Core::Copy, W1}, {p, t});
+    undoRaw(ctx, g, p);
+    return t;
+  }
   if (!c)
     return p;
   CallInst *t = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, W1}, {ConstantInt::getFalse(ctx.M.getContext())});
@@ -330,7 +350,8 @@ static void emitCopyOf(LoweringContext &ctx, const CopySpec &s, unsigned period)
     endByteAddress(ctx, a);
     if (first) {
       first = false;
-      ctx.unc().noteKeptStore(st, h, keptControl(ctx, c, h));
+      if (!spine::tapeAt(ctx))   // cq-4xyix: in a tape region the byte rails are tape rails
+        ctx.unc().noteKeptStore(st, h, keptControl(ctx, c, h));
       ctx.unc().noteVersionChange(st);
     }
   });
@@ -362,7 +383,8 @@ static void emitSet(LoweringContext &ctx, Operand dst, Operand byte, Operand len
     endByteAddress(ctx, a);
     if (first) {
       first = false;
-      ctx.unc().noteKeptStore(st, v, keptControl(ctx, c, v));
+      if (!spine::tapeAt(ctx))   // cq-4xyix: in a tape region the value and control rails follow their producers
+        ctx.unc().noteKeptStore(st, v, keptControl(ctx, c, v));
       ctx.unc().noteVersionChange(st);
     }
   });

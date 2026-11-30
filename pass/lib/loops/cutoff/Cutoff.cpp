@@ -118,6 +118,13 @@ namespace cq::loops {
 
 namespace {
 
+// cq-4xyix (CR rule 5 Tape region): a kept a_K of a loop in a tape region is the tape's next rail, its chain XORed in:
+// the |0> rail minted for it becomes cqrt_keep_i1() (keepLoads, once the module is built).
+void tapeKeptAK(LoweringContext &ctx, const BasicBlock *H, CallInst *alloc) {
+  if (spine::tapeAt(ctx, H->getFirstNonPHI()))
+    alloc->setMetadata("cq.keep", MDNode::get(ctx.M.getContext(), {}));
+}
+
 // cq-jinnf (CR rule 14 "Irreducible control flow"): S branched to fix-irreducible's guard, a latch of the loop the rule's
 // cases apply to, before Plugin.cpp oneBackEdge sent its back edge through the one back-edge block (marked cq.backedge).
 bool oneBackEdgeLatch(const BasicBlock *S) {
@@ -2324,6 +2331,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
           if (!armKept) {
             CallInst *z = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, i1}, {ConstantInt::getFalse(ctx.M.getContext())});
             ctx.unc().recordSeed(z);
+            tapeKeptAK(ctx, H, z);
             armKept = z;
           }
           abi::CoreSpec x{abi::Core::XorI1, i1};
@@ -2992,6 +3000,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
         RailType i1{Kind::Int, 1};
         CallInst *z = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, i1}, {ConstantInt::getFalse(ctx.M.getContext())});
         ctx.unc().recordSeed(z);
+        tapeKeptAK(ctx, H, z);
         armKept = z;
         break;
       }
@@ -3568,6 +3577,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     abi::CoreSpec cp{abi::Core::Copy, i1};
     CallInst *cpy = ctx.emitCore(cp, {qn, f});
     ctx.unc().recordCore(cpy, cp, {Operand{qn, true}, Operand{f, true}}, fid);
+    if (Jn || keep)
+      tapeKeptAK(ctx, H, f);
     if (!Jn)
       return f;
     ctx.unc().setRole(fid, Role::KeptOverflow);
