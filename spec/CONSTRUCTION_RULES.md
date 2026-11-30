@@ -437,12 +437,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 2. **Source and sink.** `cq_theta_*(v, θ)` on a classical `v` mints `alloc_<W>(v)` then
    `ry_<W>(h, θ)`; on an existing handle it rotates that rail in place. On a loaded value
    (`cq_theta(p, θ)` is `load p`, rotate, `store p` in the -O1 code) it is rule 5's in-place
-   form when the result is stored straight back through the same SSA pointer: the gate acts
-   on the cell. `<W>` is the `cq_theta`'s own width, not the cell's access type (a `_Bool`
+   form when the result is stored straight back to the same cell (rule 5 *Same cell*): the gate
+   acts on the cell. `<W>` is the `cq_theta`'s own width, not the cell's access type (a `_Bool`
    cell is `qram_swap_i1`, `ry_i1`). A `cq_theta` on the value -O1 forwarded from a store to the
    cell it is stored back through (rule 5 *Readers*; a literal included) is that in-place form
    on the cell, never a mint. In every other case (the result is not stored, is stored
-   through another pointer, or a memory version change lies between the load and the store)
+   to another cell, or a memory version change lies between the load and the store)
    the rotation acts on the load copy, as the C program says: the copy is a FROZEN register
    from there on (never un-copied, rule 10) and a later store of it is an ordinary kept store
    (rule 5).
@@ -550,7 +550,7 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    rails, kept load copies and tape slots as kept by this rule.
 
    **In-place form.** `y = load p; y_1 = g_1(y, …); …; y' = g_n(y_{n−1}, …); store y', p` on
-   the same SSA pointer with no memory version change between the load and the store, where
+   the same cell with no memory version change between the load and the store, where
    every step `g_i` is a `cq_theta` of the previous value (rules 2, 10) or a rule-6 bijection
    in it, is
 
@@ -567,6 +567,18 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    address rail and the steps' other operands are uncomputed after the second swap when their
    producer is a template; one that is a bus load copy is overtaken by the form (a memory
    version change): sentence 1 un-copies it after the second swap and does not free it (`*p += *q`: the copy of `*q`; `**pp += 3`: that of `*pp`).
+   - *Same cell.* The load's and the store's pointers are one SSA value, or `getelementptr`s of
+     one source type with the same index values over the same cell. Across merges (-O1 sinks the
+     arms' stores into their join; LICM loads a cell before a loop, carries it in a `phi` and
+     stores it after) the chain is the set of values that hold the cell: a load of it, a `trunc`
+     (`nuw` or the range fact) or `zext` of a chain value, a step of one, and a `phi` of chain
+     values (a `phi` of pointers in the same block names each incoming edge's cell). A store of a
+     chain value to its cell stores nothing, and each step is its gate on the cell at the step's
+     own position under that position's predicate (two arms rotating one cell under quantum
+     predicates are two controlled Ry on the cell, rule 10), when every chain value is read by
+     the chain alone, no step, other bus access or memory version change lies between a chain
+     value and its reader, and every path from a chain value that is not a load reaches its
+     reader. Otherwise the store is lowered as written.
    - *Width casts.* `y = load T p; trunc T y to U` (`nuw`, or a range fact that the high bits
      are 0), the steps at `U`, `zext U to T; store T, p` is the form at width `U` (a `_Bool`
      cell: `qram_swap_i1`, `ry_i1`, `qram_swap_i1`); the high bits stay in the cells (§1.3).
