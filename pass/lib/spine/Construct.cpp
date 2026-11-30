@@ -2359,6 +2359,8 @@ void Walker::emitBlock(BasicBlock *b) {
   for (PHINode &phi : b->phis()) {
     sh.cur = &phi;
     visited.insert(&phi);
+    if (bus::inPlaceOnCell(ctx, phi))
+      continue;   // rule 5 Stores at a join: the phi of values of a store each edge's form made
     if (tailOf.count(b) && spine::isQ(ctx, &phi) && !unitBoundPhis.count(&phi)) {   // a loop of the tail bound it: below
       tailMerge(phi);
       blockDefs.push_back(&phi);
