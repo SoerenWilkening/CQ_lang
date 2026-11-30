@@ -48,6 +48,13 @@ the result back:
   (clang folds a constant start into wide, masked selects that are not in place).
 - Do not uncompute by hand. Temporaries of an expression or a call are cleared by the compiler.
 - Adjoint of a block: wrap it in `cq_invert_begin()` / `cq_invert_end()`.
+- "Do, then undo" of code that overwrites quantum cells (`board[to] = pc`; a diffusion built from
+  do_move/undo_move): run it in a tape region, `cq_tape_begin(1); do_move(m); cq_tape_end();`, and undo
+  it as `cq_invert_begin(); cq_tape_begin(1); do_move(m); cq_tape_end(); cq_invert_end();`. Every run on
+  one tape must make the same stores (count, widths, order) or the program aborts; compute the
+  region's conditions from state it does not write; the undo cleans the branches where both runs ran
+  under the same condition. Outside a tape region an overwriting store keeps a record qubit, as before.
+  Indirect calls and separately lowered library functions inside a region do not use the tape.
 - `if` on a quantum condition runs both arms; phases, rotations and stores are controlled by it.
 - A loop whose exit test reads quantum data runs exactly K trips (default 4). Set K to cover the
   largest trip count in superposition: `CQ_K(fn, k)` or `-cq-k=fn=k`. Prefer classical loop bounds.

@@ -99,7 +99,8 @@ bool isMarkerFence(const Instruction &I) {
     return false;
   const Instruction *prev = I.getPrevNonDebugInstruction();
   const Instruction *next = I.getNextNonDebugInstruction();
-  return isMarker(prev, "__cq_invert_begin") || isMarker(next, "__cq_invert_end");
+  return isMarker(prev, "__cq_invert_begin") || isMarker(next, "__cq_invert_end") ||
+         isMarker(prev, "__cq_tape_begin") || isMarker(next, "__cq_tape_end");   // cq-4xyix: rule 5's markers alike
 }
 
 void lowerMarker(LoweringContext &ctx, CallInst &marker, ArrayRef<Value *> *live) {

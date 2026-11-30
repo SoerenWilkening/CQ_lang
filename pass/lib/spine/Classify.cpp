@@ -86,8 +86,13 @@ std::optional<calls::Class> surface(const Function &F) {
     return calls::Class::InvertBegin;
   if (n == "__cq_invert_end" && ft->getNumParams() == 0 && ft->getReturnType()->isVoidTy())
     return calls::Class::InvertEnd;
+  if (n == "__cq_tape_begin" && ft->getNumParams() == 1 && ft->getParamType(0)->isIntegerTy(32) &&
+      ft->getReturnType()->isVoidTy())
+    return calls::Class::TapeBegin;
+  if (n == "__cq_tape_end" && ft->getNumParams() == 0 && ft->getReturnType()->isVoidTy())
+    return calls::Class::TapeEnd;
   if (n.starts_with("cq_theta_") || n.starts_with("cq_measure_") || n == "cq_phi" ||
-      n.starts_with("__cq_invert_"))
+      n.starts_with("__cq_invert_") || n.starts_with("__cq_tape_"))
     internalError("spine: a CQ.h name with a signature CQ.h does not declare", &F);
   return std::nullopt;
 }

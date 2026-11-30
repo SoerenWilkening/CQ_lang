@@ -96,6 +96,21 @@ bool Shared::dominatesCurrent(const Instruction *def) {
   return dt(*def->getFunction()).dominates(def, at);
 }
 
+bool tapeAt(LoweringContext &ctx, const Instruction *I) {
+  if (ctx.S.tape)
+    return true;
+  Shared &sh = shared(ctx);
+  if (!I)
+    I = sh.cur;
+  if (!I || !sh.orig || I->getFunction() != sh.orig)
+    return false;
+  if (!sh.tapeInsts) {
+    sh.tapeInsts.emplace();
+    markerRegion(*sh.orig, "__cq_tape_begin", "__cq_tape_end", *sh.tapeInsts);
+  }
+  return sh.tapeInsts->count(I) != 0;
+}
+
 Shared &shared(LoweringContext &ctx) {
   auto it = registry.find(&ctx);
   std::shared_ptr<Shared> sh = it == registry.end() ? nullptr : it->second.lock();

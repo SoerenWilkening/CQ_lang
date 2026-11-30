@@ -133,7 +133,7 @@ void dropDeadSurface(Module &M) {
   for (Function &F : M) {
     StringRef n = F.getName();
     bool surface = n.starts_with("cq_theta_") || n.starts_with("cq_measure_") || n == "cq_phi" ||
-                   n == "__cq_invert_begin" || n == "__cq_invert_end";
+                   n == "__cq_invert_begin" || n == "__cq_invert_end" || n == "__cq_tape_begin" || n == "__cq_tape_end";
     if (surface && F.isDeclaration() && F.use_empty())
       dead.push_back(&F);
   }

@@ -208,4 +208,7 @@ private:
 // handle cqrt_cell_<W> (no _unc, no free), and an uncontrolled one only measured right after is measured on the cell handle.
 // Run once the module is built.
 void relaxLoads(llvm::Module &);
+// cq-4xyix (CR rule 5 Tape region, BACKEND_ABI §1.16): an overtaken load copy (marked by its item) inside a tape region
+// becomes `h = cqrt_keep_<W>()` and the load's `_unc` spelling into it; the marks go everywhere. Run before relaxLoads.
+void keepLoads(llvm::Module &);
 }

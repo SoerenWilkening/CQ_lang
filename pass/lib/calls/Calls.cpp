@@ -98,7 +98,8 @@ const TaintInfo &taintOf(const Specialization &S) {
 }
 
 abi::CloneSpec cloneSpecOf(const Specialization &S) {
-  abi::CloneSpec cs{S.F->getName().str(), S.mask.empty() ? "v" : S.mask, S.bounds, S.ctl, S.pure, false, S.table, S.rm};
+  abi::CloneSpec cs{S.F->getName().str(), S.mask.empty() ? "v" : S.mask, S.bounds, S.ctl, S.pure, false, S.table, S.rm,
+                    S.tape};
   // cq-7guqg (CR §1.4: two distinct clones whose names would coincide get distinct symbols): the name's `_b` values read
   // onto the quantum integer formals in order. A bound on a later formal (lnchoose_e(n, m) with m bounded, beside a call
   // with n bounded by the same value) is spelled at its own position, each formal before it with no bound of its own
@@ -1359,7 +1360,8 @@ void insertActivationCounter(LoweringContext &ctx) {
     rv = rl.anyQ() ? field(0, RT) : Constant::getNullValue(RT);
   }
   RailType i1{Kind::Int, 1};
-  Value *o = zero(i1);
+  // cq-4xyix (CR rule 5 Tape region): in a `_keep` clone the kept overflow predicate is the tape's next rail.
+  Value *o = S.tape ? B.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Keep, i1})) : zero(i1);
   B.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Copy, i1}), {C.getArg(0), o});
   if (tablePopsMints(ctx.T, S))
     B.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Push}), {ConstantInt::get(i32, 0)});   // no register listed

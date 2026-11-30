@@ -14,7 +14,9 @@
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
@@ -461,5 +463,58 @@ bool exitCondCountKnown(const BasicBlock &header, const Value &cond, bool exitIf
   bool r = compute();
   m->cond[key] = r;
   return r;
+}
+
+void markerRegion(const Function &F, StringRef begin, StringRef end, SmallPtrSetImpl<const Instruction *> &in) {
+  const Module *M = F.getParent();
+  const Function *B = M ? M->getFunction(begin) : nullptr;
+  if (!B || F.isDeclaration() || none_of(B->users(), [&](const User *u) {
+        auto *c = dyn_cast<CallBase>(u);
+        return c && c->getFunction() == &F;
+      }))
+    return;
+  auto delta = [&](const Instruction &I) {
+    auto *c = dyn_cast<CallBase>(&I);
+    const Function *G = c ? c->getCalledFunction() : nullptr;
+    return !G ? 0 : G->getName() == begin ? 1 : G->getName() == end ? -1 : 0;
+  };
+  constexpr int kMax = 16;   // markers that do not pair within a loop's trip: the depth stops rising
+  DenseMap<const BasicBlock *, int> depthIn;   // the greatest depth a path reaches the block with
+  SmallVector<const BasicBlock *, 16> work{&F.getEntryBlock()};
+  depthIn[&F.getEntryBlock()] = 0;
+  while (!work.empty()) {
+    const BasicBlock *b = work.pop_back_val();
+    int d = depthIn[b];
+    for (const Instruction &I : *b)
+      d = std::min(kMax, std::max(0, d + delta(I)));
+    for (const BasicBlock *s : successors(b)) {
+      auto [it, fresh] = depthIn.try_emplace(s, d);
+      if (fresh || it->second < d) {
+        it->second = std::max(it->second, d);
+        work.push_back(s);
+      }
+    }
+  }
+  for (const BasicBlock &b : F) {
+    auto it = depthIn.find(&b);
+    if (it == depthIn.end())
+      continue;
+    int d = it->second;
+    for (const Instruction &I : b) {
+      int x = delta(I);
+      if (d > 0 && x == 0)
+        in.insert(&I);
+      d = std::min(kMax, std::max(0, d + x));
+    }
+  }
+}
+
+bool inTapeRegion(const Instruction &I) {
+  const Function *F = I.getFunction();
+  if (!F || !F->getParent()->getFunction("__cq_tape_begin"))
+    return false;
+  SmallPtrSet<const Instruction *, 32> in;
+  markerRegion(*F, "__cq_tape_begin", "__cq_tape_end", in);
+  return in.count(&I) != 0;
 }
 } // namespace cq

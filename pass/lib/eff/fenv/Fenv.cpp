@@ -382,7 +382,7 @@ bool bodyTouchesFenv(const Function &F, SmallPtrSetImpl<const Function *> &seen)
 // is exact).
 bool sameSpec(const Specialization &a, const Specialization &b) {
   return a.F == b.F && a.mask == b.mask && a.ctl == b.ctl && a.pure == b.pure &&
-         a.bounds == b.bounds && a.rm == b.rm;
+         a.bounds == b.bounds && a.rm == b.rm && a.tape == b.tape;
 }
 
 bool callsSpec(const TaintInfo &T, const Specialization &P, const Specialization &S) {

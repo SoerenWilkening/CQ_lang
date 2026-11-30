@@ -100,7 +100,8 @@ bool isTheta(const Function *F) { return F && F->getName().starts_with("cq_theta
 bool isMeasure(const Function *F) { return F && F->getName().starts_with("cq_measure_"); }
 bool isPhi(const Function *F) { return F && F->getName() == "cq_phi"; }
 bool isInvertMarker(const Function *F) {
-  return F && (F->getName() == "__cq_invert_begin" || F->getName() == "__cq_invert_end");
+  return F && (F->getName() == "__cq_invert_begin" || F->getName() == "__cq_invert_end" ||
+               F->getName() == "__cq_tape_begin" || F->getName() == "__cq_tape_end");   // cq-4xyix: rule 5's markers
 }
 
 // LLVM math intrinsics that rule 18 routes to the libm function of the same name (175, 184); the same
@@ -343,7 +344,7 @@ private:
   bool ownKeptAK(SpecState &S);
   SpecState *getSpec(Function *F, std::vector<Lanes> formal, const std::vector<Type *> &tys, bool ctl, bool pure,
                      const std::vector<uint64_t> &bounds, const std::vector<unsigned> &boundFormals = {}, bool plain = false,
-                     bool table = false, uint8_t rm = 0);
+                     bool table = false, uint8_t rm = 0, bool tape = false);
   void analyze(SpecState &S);
   // Rule 23, §1.4 (owner 2026-11-12, cq-a9ij3): the mode word of a call of G from cur at the current point.
   uint8_t modeWord(const Function *G);
@@ -439,6 +440,7 @@ private:
     std::vector<uint64_t> bounds;
     std::vector<unsigned> boundFormals;
     uint8_t rm = 0;
+    bool tape = false;
   };
   std::map<std::tuple<std::string, const CallBase *, const Function *>, CalleeMemo> calleeMemo;
   void solve();
@@ -859,7 +861,7 @@ static Lanes cloneResultLanes(const SpecState &C, unsigned n) {
 
 SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::vector<Type *> &tys, bool ctl, bool pure,
                              const std::vector<uint64_t> &bounds, const std::vector<unsigned> &boundFormalsIn, bool plain,
-                             bool table, uint8_t rm) {
+                             bool table, uint8_t rm, bool tape) {
   // Rule 18, §1.4: a clone exists once per taint mask of its scalar formals, and a quantum scalar formal is one rail. Byte
   // lanes of an integer actual (x & 4095) never split a mask digit: its whole field is the rail, so calls whose actuals
   // differ only in their quantum bytes reach one clone.
@@ -912,6 +914,8 @@ SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::
     key += 't';
   if (rm)
     key += rm == 1 ? "|rm" : "|rmq";
+  if (tape)
+    key += "|keep";
   for (size_t i = 0; i < bounds.size(); ++i) {
     key += ":b";
     key += std::to_string(boundFormals[i]);
@@ -933,10 +937,11 @@ SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::
   S->plain = plain;
   S->table = table;
   S->rm = rm;
+  S->tape = tape;
   // Rule 23 (cq-a9ij3): an _rmq clone's mode is the caller's rail on every path of its body.
   if (rm == 2)
     S->fenvIn |= 1;
-  bool zero = !ctl && !pure && !plain && !table && !rm && S->bounds.empty();
+  bool zero = !ctl && !pure && !plain && !table && !rm && !tape && S->bounds.empty();
   for (const Lanes &l : S->formal)
     zero = zero && l.none();
   S->inPlace = zero && !S->declared;
@@ -2449,6 +2454,9 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
   if (!rm && !viaIntrinsic && !anyQ && !plain && (fenvNow() & 2) && !G->isDeclaration() && !hostM(*G) &&
       touchesEnvM(*G))
     rm = 2;
+  // cq-4xyix (CR rule 5 Tape region): a callee with a body called inside a tape region (between the markers, or from a
+  // `_keep` clone) is its `_keep` clone: the stores and overtaken load copies of its body run inside the region too.
+  bool tape = (cur->tape || inTapeRegion(CB)) && !G->isDeclaration() && !hostM(*G);
   // cq-1c5j: the second run takes the first run's final key of this call at once, when it covers what the
   // actuals give now (lanes only rise during the fixed point).
   if (!calleeMemo.empty()) {
@@ -2459,12 +2467,13 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
       for (unsigned i = 0; i < formal.size() && covers; ++i)
         covers = m.formal[i].size() == formal[i].size() && !formal[i].test(m.formal[i]);
       covers = covers && (rm == m.rm || m.rm == 2);   // the MODE fact only rises
+      covers = covers && (tape || !m.tape);
       if (covers)
         rm = m.rm;
-      bool inPlace = !plain && !m.ctl && m.bounds.empty() && !m.rm &&
+      bool inPlace = !plain && !m.ctl && m.bounds.empty() && !m.rm && !m.tape &&
                      llvm::none_of(m.formal, [](const Lanes &l) { return l.any(); });
       if (covers && !inPlace) {
-        SpecState *C = getSpec(G, m.formal, tys, m.ctl, false, m.bounds, m.boundFormals, plain, false, m.rm);
+        SpecState *C = getSpec(G, m.formal, tys, m.ctl, false, m.bounds, m.boundFormals, plain, false, m.rm, m.tape);
         recordCallee(CB, C);
         if (!CB.getType()->isVoidTy())
           setL(&CB, cloneResultLanes(*C, lanesOf(CB.getType())));
@@ -2481,12 +2490,15 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
     for (Type *T : tys)
       z.push_back(Lanes(lanesOf(T)));
     SpecState *C = getSpec(G, z, tys, false, false, {});
-    recordCallee(CB, C);
-    if (!CB.getType()->isVoidTy())
-      setL(&CB, C->ret);
-    if (C->effectful || C->hasTheta || C->hasPhi)
-      cur->hasEffect = cur->hasEffect || C->hasEffect;
-    return;
+    // cq-4xyix: inside a tape region, an own symbol that stores, loads from the bus or keeps an a_K is the `_keep` clone.
+    if (!(tape && (C->writesOuter || C->busLoad || C->busLoadT || C->keptAK))) {
+      recordCallee(CB, C);
+      if (!CB.getType()->isVoidTy())
+        setL(&CB, C->ret);
+      if (C->effectful || C->hasTheta || C->hasPhi)
+        cur->hasEffect = cur->hasEffect || C->hasEffect;
+      return;
+    }
   }
   // _ctl iff under a quantum predicate and the callee's body has a non-pure gate (rule 19). The
   // test reads the callee's specialization without the flag.
@@ -2508,7 +2520,7 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
   }
   bool ctl = false;
   if (underQ) {
-    SpecState *probe = getSpec(G, formal, tys, false, false, {}, {}, plain, false, rm);
+    SpecState *probe = getSpec(G, formal, tys, false, false, {}, {}, plain, false, rm, tape);
     // Rule 19: ... or a call cycle through itself (rule 14: the one clone with its activation counter). §1.4 _ctl, rule 5:
     // a bus access under a quantum predicate is the _controlled form, a load included ("no bus access is hoisted or
     // speculated"), so a callee that loads takes the predicate. A measurement is no template either: rule 19's controlled
@@ -2520,9 +2532,9 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
     // predicate seeds its chain (rule 14), so a_K reads 0 where the C program does not make the call. B is the clone's own, with
     // the call's `_b` bounds: a loop with B <= K leaves the callee unguarded.
     if (!ctl && probe->keptAK)
-      ctl = bounds.empty() ? true : getSpec(G, formal, tys, false, false, bounds, boundFormals, plain, false, rm)->keptAK;
+      ctl = bounds.empty() ? true : getSpec(G, formal, tys, false, false, bounds, boundFormals, plain, false, rm, tape)->keptAK;
   }
-  SpecState *C = getSpec(G, formal, tys, ctl, false, bounds, boundFormals, plain, false, rm);
+  SpecState *C = getSpec(G, formal, tys, ctl, false, bounds, boundFormals, plain, false, rm, tape);
   recordCallee(CB, C);
   if (!CB.getType()->isVoidTy()) {
     setL(&CB, cloneResultLanes(*C, lanesOf(CB.getType())));
@@ -3655,7 +3667,7 @@ void Analyzer::run() {
         continue;
       for (auto &[CB, v] : S->callees)
         for (SpecState *C : v)
-          calleeMemo[{S->key, CB, C->F}] = CalleeMemo{C->formal, C->ctl, C->bounds, C->boundFormals, C->rm};
+          calleeMemo[{S->key, CB, C->F}] = CalleeMemo{C->formal, C->ctl, C->bounds, C->boundFormals, C->rm, C->tape};
     }
     resetAnalysis();
     solve();
@@ -4113,6 +4125,7 @@ void Analyzer::finish() {
     P.plain = S->plain;
     P.table = S->table;
     P.rm = S->rm;
+    P.tape = S->tape;
     st.published.push_back(P);
     st.publishedState.push_back(S);
   };
@@ -4551,7 +4564,7 @@ bool measuredBefore(function_ref<bool(const Value *)> isQuantum, const Value *v,
 }
 
 bool Specialization::isEntry() const {
-  if (!F || F->isDeclaration() || ctl || pure || plain || table || rm || !bounds.empty())
+  if (!F || F->isDeclaration() || ctl || pure || plain || table || rm || tape || !bounds.empty())
     return false;
   return mask.find('1') == std::string::npos;
 }
@@ -5040,6 +5053,7 @@ void TaintInfo::print(llvm::raw_ostream &os) const {
     C.pure = P.pure;
     C.table = P.table;
     C.rm = P.rm;
+    C.keep = P.tape;
     if (P.F->isDeclaration()) {
       // Rule 27: the declared clone is the table clone of the arrangement the call's rails select (owner 2026-11-20).
       SmallVector<Type *, 8> ls;

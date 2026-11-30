@@ -62,7 +62,11 @@ struct Specialization { llvm::Function *F; Mask mask; bool ctl = false, pure = f
                         // body that rounds in the dynamic mode: 0 none (the literal 0 of the chain's root, or 82's classical
                         // mode parameter), 1 `_rm` (a classical i32), 2 `_rmq` (a mode rail; every result a rail). Never the
                         // own symbol when set, the all-zero mask included.
-                        uint8_t rm = 0; };
+                        uint8_t rm = 0;
+                        // cq-4xyix (CR rule 5 Tape region): the `_keep` clone, reached from inside a tape region (a call
+                        // between the markers, or any call of a `_keep` clone): its stores and overtaken load copies are
+                        // lowered as inside a region. Never the own symbol.
+                        bool tape = false; };
 struct TaintOptions { std::vector<abi::CloneSpec> roots;   // library-build and stress roots
                       std::vector<std::string> listed;    // rule 27: the bodiless functions the root lists name
                       // Library build: the roots whose C function the host library already provides (a C library
