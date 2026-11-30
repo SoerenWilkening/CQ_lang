@@ -792,6 +792,7 @@ llvm::FunctionCallee declareHost(llvm::Module &M, Host f) {
   case Host::Unbound: return declareChecked(M, "__cq_unbound", llvm::FunctionType::get(v, {i32}, false));
   case Host::Pointer: return declareChecked(M, "__cq_pointer", llvm::FunctionType::get(v, {i32}, false));
   case Host::Data: return declareChecked(M, "__cq_data", llvm::FunctionType::get(v, {i32}, false));
+  case Host::ArgvIn: return declareChecked(M, "__cq_argv_in", llvm::FunctionType::get(i32, {p, i64}, false));
   }
   llvm_unreachable("cq: host symbols are the enum's");
 }

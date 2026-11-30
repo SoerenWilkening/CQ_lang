@@ -159,6 +159,11 @@ struct SpecState {
   llvm::SmallPtrSet<const llvm::AllocaInst *, 4> demoted;
   // Rule 20 (c): the globals a user in this specialization's body fails the test for.
   llvm::SmallPtrSet<const llvm::GlobalVariable *, 2> failGlobals;
+  // Rule 20 (d): the pointers of F that reach main's argv/envp memory in this specialization (shrinks only), and what a
+  // user in its body fails: the whole object, or a local callee's pointer formal passed something else.
+  llvm::DenseSet<const llvm::Value *> argvHost;
+  bool argvHostInit = false, failArgv = false;
+  std::set<std::pair<const llvm::Function *, unsigned>> failFormals;
   // Rule 24: each volatile access of this specialization, read off its pointer operand on the pristine module.
   llvm::DenseMap<const llvm::Instruction *, bool> volObservable;
   bool anyQuantum = false;
@@ -197,6 +202,9 @@ struct ImplState {
   llvm::DenseSet<const llvm::GlobalVariable *> hostGlobals;
   // Rule 20 (c): the globals a failing user in a clone asked demoted (monotone within one solve).
   llvm::DenseSet<const llvm::GlobalVariable *> demotedGlobals;
+  // Rule 20 (d): argv/envp memory bus-resident, and the pointer formals made bus-side (monotone within one solve).
+  bool argvDemoted = false;
+  std::set<std::pair<const llvm::Function *, unsigned>> demotedFormals;
   std::vector<std::unique_ptr<SpecState>> specs;
   llvm::StringMap<SpecState *> byKey;   // looked up only, never iterated
   std::map<const llvm::Function *, std::unique_ptr<FnInfo>> fns;

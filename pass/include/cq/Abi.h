@@ -36,7 +36,8 @@ enum class Core : uint8_t { Alloc, Free, Measure, Ry, RyQAngle, RzI1, RzQAngle, 
 // i32 i), void __cq_object(i64 addr, i64 size), void __cq_unbound(i32 h), void __cq_pointer(i32 h), void __cq_data(i32 h)
 // (BACKEND_ABI §1.10, Objects; CR rule 20);
 // [65 x i64] @__cq_sig is sigTable.
-enum class Host : uint8_t { Mem, Alloc, CloneRegister, CloneResolve, CloneCount, CloneAt, Object, Unbound, Pointer, Data };
+enum class Host : uint8_t { Mem, Alloc, CloneRegister, CloneResolve, CloneCount, CloneAt, Object, Unbound, Pointer, Data,
+                            ArgvIn };
 llvm::FunctionCallee declareHost(llvm::Module &, Host);
 llvm::GlobalVariable *sigTable(llvm::Module &);
 struct CoreSpec { Core op; RailType w{}; bool ctl = false, hl = false, unc = false; };
