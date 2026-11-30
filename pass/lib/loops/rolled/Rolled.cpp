@@ -234,12 +234,35 @@ void Region::flushTrips() {
   SmallVector<unsigned, 8> segScopes;
   for (const Seg &sg : segs)
     segScopes.push_back(sg.scope);
+  // cq-ghz2x (CR rules 5, 14): the blocks of a segment a classical branch split, before its last block (no other segment's,
+  // no sub-unit's, no cut back edge).
+  std::vector<SmallVector<BasicBlock *, 4>> inner(segs.size());
+  {
+    DenseSet<const BasicBlock *> stops;
+    for (const Seg &sg : segs)
+      stops.insert(sg.head), stops.insert(sg.bb);
+    for (unsigned i = 0; i < segs.size(); ++i) {
+      if (segs[i].head == segs[i].bb)
+        continue;
+      SmallPtrSet<BasicBlock *, 8> seen{segs[i].head};
+      SmallVector<BasicBlock *, 8> work{segs[i].head};
+      while (!work.empty()) {
+        BasicBlock *b = work.pop_back_val();
+        inner[i].push_back(b);
+        for (BasicBlock *s : successors(b))
+          if (s != cut && !subBlocks.count(s) && !stops.count(s) && seen.insert(s).second)
+            work.push_back(s);
+      }
+    }
+  }
   U.beginTripFlush(segScopes);   // cq-rb96s: no outer deferred item is placed in the trip
   for (unsigned i = 0; i < segs.size(); ++i) {
     for (auto &[g, at] : lateR6)
       if (at->getParent() == segs[i].bb)
         U.flushIn(g, segs[i].bb);
     U.flushBefore(segs[i].bb->getTerminator());
+    if (!inner[i].empty())
+      U.flushSegment(segs[i].bb->getTerminator(), inner[i]);
     finishSubs(i + 1);
   }
   finishSubs(~0u);

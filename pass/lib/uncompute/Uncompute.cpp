@@ -5140,6 +5140,51 @@ void Uncompute::resolveRegionMadeOnce(Instruction *end, function_ref<bool(Value 
     resolveAt(end, far);
 }
 
+void Uncompute::flushSegment(Instruction *P, ArrayRef<BasicBlock *> blocks) {
+  if (!P || !P->getParent())
+    internalError("uncompute: flushSegment needs an instruction in a block");
+  Impl &I = *impl;
+  I.syncPhiHits();
+  BasicBlock *Pb = P->getParent();
+  SmallPtrSet<const BasicBlock *, 8> in(blocks.begin(), blocks.end());
+  in.insert(Pb);
+  auto inside = [&](Instruction *a) {
+    if (!a->getParent() || !in.count(a->getParent()))
+      return false;
+    if (!isa<CallBase>(a) && !I.emitted.count(a) && !I.isMergeHandle(a))
+      return false;
+    return a->getParent() != Pb || (a != P && cq::comesBefore(a, P));
+  };
+  SmallVector<RailId, 16> cands;
+  for (RailId g = I.liveFrom(0); g < I.rails.size(); g = I.liveFrom(g + 1)) {
+    const Impl::Rail &x = I.rails[g];
+    if (x.ownedBy != kNone || x.deferred != kNone || I.frozen(g) || I.isMerge(g) || !I.resolvable(g) ||
+        !x.exitsDone.empty())
+      continue;
+    const BasicBlock *D = I.defBlock(g);
+    if (!D || D == Pb || !in.count(D) || !Impl::dominates(D, Pb) || !all_of(I.anchors(g), inside))
+      continue;
+    cands.push_back(g);
+  }
+  // A rail whose pending reader stays pending waits for it (rule 5: an operand outlives every _unc that reads it).
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (unsigned i = 0; i < cands.size(); ++i)
+      if (any_of(I.readersOf(cands[i]), [&](RailId o) {
+            return I.pending(o) && !I.rails[o].released && I.rails[o].exitsDone.empty() && !is_contained(cands, o);
+          })) {
+        cands.erase(cands.begin() + i);
+        changed = true;
+        break;
+      }
+  }
+  I.pruneCleanups(&cands);
+  for (RailId g : I.order(cands))
+    if (I.resolvable(g))
+      I.placeAt(g, {Pb, P}, true);
+  I.wrapLocal();
+}
+
 void Uncompute::resolveAt(Instruction *P, ArrayRef<RailId> list) {
   impl->pruneCleanups();
   Impl &I = *impl;

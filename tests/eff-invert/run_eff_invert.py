@@ -63,9 +63,12 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # previous trip's register (no in-place form, forward). rl_carried needs rule 10 through a view in a rolled loop
            # (owed, CR §8): a note, and it FAILS against the full reversal.
            "region_operand.O1.ll": ["rop_xor", "rop_bfirst", "rop_add"],   # cq-unjzy: the operand read after the end
-           "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit; FAILS: cq-ijkrp (the lowered region)
+           "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit
            # cq-8dhs6: KEPT_ONLY_BEHIND_D below; cq-stohd: the C oracle's F^-1(s) walks the orbit of s (MUTANTS below)
            "invert_kept_cell.O1.ll": ["ikc_fwd", "ikc_load"],
+           # cq-ghz2x: a trip's plain load copy of a cell is un-copied in its trip (NO_DEFERRED_UNCOPY below). ilc_hfg is
+           # owed to the §6 run: the C oracle counts two flush points in its region where m meets a list value
+           "invert_loop_cells.O1.ll": ["ilc_heg"],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
            "invert_chain.O1.ll": ["inv_chain"],   # cq-avqv3: a table twin undoes a rule 6 chain readers first
            "dup_begin.O1.ll": ["p_dup"],
@@ -79,6 +82,10 @@ KEPT_ONLY_BEHIND_D = {"invert_kept_cell.O1.ll": re.compile(r"@(?:fwd|load|__cq_q
 # a copy of the callee without that in-place update (ikc_load: `left ^= pick`), the forward call keeps the original, so
 # the lowered program is F(G^-1(s)) != s where pick is 1; `cqcheck user` must FAIL.
 MUTANTS = [("invert_kept_cell.O1.ll", "ikc_load", "load", re.compile(r"\n  call void @cqrt_copy_i1\(i32 %\d+, i32 %\d+\)"))]
+# cq-ghz2x (rule 5 sentence 1 with rules 14, 17): in these clones each trip rotates a _Bool cell and updates cells, so a load
+# copy un-copied by the reverse loop (a block that pops) is overtaken by a later trip's change: entangled garbage inside a
+# cq_invert region. Every load copy (and every template that reads one) is undone in its own trip.
+NO_DEFERRED_UNCOPY = {"invert_loop_cells.O1.ll": re.compile(r"@__cq_q_(?:hfg|heg)\w*\(")}
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(|call void asm")
 ERRORS = {}
 MARKER = re.compile(r"call void @(?:__cq|cqrt)_invert_(begin|end)\(")
@@ -159,6 +166,14 @@ def main() -> int:
             failures += bool(bad) or not fns
             print(f"{'ok' if fns and not bad else 'FAIL':4} {name}: kept stores only behind d" +
                   ("" if fns else " (no function matched)") + "".join(f"\n     {f}: blocks {b}" for f, b in bad.items()))
+        if name in NO_DEFERRED_UNCOPY:
+            fns = [f for f in re.findall(r"^define [^\n]*?(@[\w.]+)\(", text, re.M)
+                   if NO_DEFERRED_UNCOPY[name].match(f + "(")]
+            bad = [f for f in fns if any("@cqrt_pop" in blk and re.search(r"@cqrt_qram_load_\w*_unc\(", blk)
+                                         for blk in re.split(r"\n(?=\d+:)", body(text, f[1:])))]
+            failures += bool(bad) or not fns
+            print(f"{'ok' if fns and not bad else 'FAIL':4} {name}: no load copy un-copied by a reverse loop" +
+                  ("" if fns else " (no function matched)") + "".join(f"\n     {f}" for f in bad))
         for e in entries:
             if a.entry and e not in a.entry:
                 continue
