@@ -1824,7 +1824,7 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
     // 5'. CR rule 6's in-place update (cq-2h7xa): on the placed clean-ups, twins included.
     cq::fuseInPlaceUpdates(M);
     // 5''. CR rule 9 (cq-eo3vg): a controlled _hl load copy only the select under its own control reads, uncontrolled.
-    cq::keepLoads(M);   // cq-4xyix: rule 5 Tape region's overtaken load copies
+    cq::keepLoads(M);   // cq-4xyix, cq-ys54x: rule 5 Tape region's load copies and loading clone results
     cq::relaxLoads(M);
     // 5a. Rule 27 (owner ruling 2026-11-21): the address of a listed function taken here is the original library's, and the
     // row a call through it reaches is the lowered library's, registered by that library's constructor. A reference to the
