@@ -27,6 +27,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/ConstantRange.h"
 #include "llvm/IR/Constants.h"
@@ -414,6 +415,9 @@ struct Matcher {
       if (!L || L->getPointerOperand() != ptr || L->getType() != F.T || L->isVolatile() || !range01(*L) ||
           hostAccess(ctx, *L))
         continue;
+      // x != z is x ^ z only for z in {0, 1} (cq-8dhs6)
+      if (computeKnownBits(z, ctx.M.getDataLayout()).countMaxActiveBits() > 1)
+        continue;
       Step st;
       st.def = &cmp;
       st.prev = L;
@@ -769,6 +773,20 @@ Operand zOperand(LoweringContext &ctx, const Value *z, Type *U) {
       return Operand{it->second.rail, true};
     if (auto *zx = dyn_cast<ZExtInst>(z); zx && zx->getSrcTy() == U)
       return ctx.operand(zx->getOperand(0));
+    // A wide rail (a _Bool cell's load read at i8 for its other readers, cq-8dhs6): its low bits, a trunc template made
+    // once and kept as z's view at U for every narrow reader.
+    Operand o = ctx.operand(z);
+    if (o.handle && z->getType()->isIntegerTy() && U->isIntegerTy() &&
+        z->getType()->getIntegerBitWidth() > U->getIntegerBitWidth()) {
+      abi::TemplateSpec s;
+      s.op = "trunc";
+      s.w = railTypeOf(z->getType());
+      s.to = railTypeOf(U);
+      Value *t = ctx.emitTemplate(s, {o});
+      sh.views[z] = spine::Shared::View{t, U->getIntegerBitWidth()};
+      return Operand{t, true};
+    }
+    return o;
   }
   return ctx.operand(z);
 }
