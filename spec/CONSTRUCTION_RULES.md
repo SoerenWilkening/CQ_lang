@@ -209,6 +209,9 @@ tape_write_<W>[_controlled]([c,] t, h) -> h', tape_write_<W>_lit(t, lit)
 abort_i1(f)                       kept flag, measured at the end of the shot; a classical-valued 1 flag ends
                                   the shot at the call, which then does not return (rule 16)
 invert_begin(), invert_end()      the adjoint region of rule 17; nested pairs nest; no gate of their own
+keep_begin(id), keep_end()        the tape region of rule 5 on tape `id` (a classical i32); nested pairs nest; no gate
+keep_<W>() -> h                   the open tape region's next rail: allocated `|0⟩` on the tape's first run, the
+                                  same rail at the same position on every later run; never freed (rule 5)
 push(w), pop() -> w               compiler-internal classical i32 word stack, not a circuit primitive (a wider value
                                   is i32 words, low word first); popped by rule 14's reverse loops and by a
                                   table clone's twin (§1.4)
@@ -437,12 +440,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 2. **Source and sink.** `cq_theta_*(v, θ)` on a classical `v` mints `alloc_<W>(v)` then
    `ry_<W>(h, θ)`; on an existing handle it rotates that rail in place. On a loaded value
    (`cq_theta(p, θ)` is `load p`, rotate, `store p` in the -O1 code) it is rule 5's in-place
-   form when the result is stored straight back through the same SSA pointer: the gate acts
-   on the cell. `<W>` is the `cq_theta`'s own width, not the cell's access type (a `_Bool`
+   form when the result is stored straight back to the same cell (rule 5 *Same cell*): the gate
+   acts on the cell. `<W>` is the `cq_theta`'s own width, not the cell's access type (a `_Bool`
    cell is `qram_swap_i1`, `ry_i1`). A `cq_theta` on the value -O1 forwarded from a store to the
    cell it is stored back through (rule 5 *Readers*; a literal included) is that in-place form
    on the cell, never a mint. In every other case (the result is not stored, is stored
-   through another pointer, or a memory version change lies between the load and the store)
+   to another cell, or a memory version change lies between the load and the store)
    the rotation acts on the load copy, as the C program says: the copy is a FROZEN register
    from there on (never un-copied, rule 10) and a later store of it is an ordinary kept store
    (rule 5).
@@ -549,8 +552,32 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    rule 6 are promised for SSA values and for the in-place form only. §6 lists kept store
    rails, kept load copies and tape slots as kept by this rule.
 
+   **Tape region.** `cq_tape_begin(id)` / `cq_tape_end()` (`CQ.h`; `id` a classical `int`) are the
+   run-time primitives `keep_begin(id)` / `keep_end()` (§1.3), events of the host execution like
+   rule 17's markers; the code between them is what lies between the two calls in the IR the
+   compiler receives. Regions nest, and the innermost open one is the tape of an access. Tape `id`
+   is a list of rails that lives for the shot. The first run of a region on it allocates them;
+   every later run on it, forward or inside a `cq_invert` region, takes the same rails in the same
+   order, and none is freed. The backend aborts when a run takes a rail of another width than the
+   first run took at that position, or ends having taken a different number. Inside a tape region:
+   - *Store.* The store's slot is the tape's next rail, holding `|0⟩` or what an earlier run left.
+     The store is the gate `slot ↔ cells; cells ^= v` under its control and nothing else. Its
+     value rail and its control rail are not kept: each follows its producer (a template result is
+     uncomputed after its last reader, a load copy un-copied by sentence 1), the store counting as
+     a reader. A seed value rail is freed after the store.
+   - *Load.* A load copy that a memory version change overtakes is the tape's next rail
+     (`keep_<W>()`): the load XORs into it, the un-copy XORs into it again, and it stays. A load
+     copy that is freed is as outside.
+   - Every bus access under a quantum predicate is the `_controlled` form, rule 9's merge load
+     included.
+   - A kept `a_K` of a loop in the region (rule 14) is the tape's next rail, its chain XORed in.
+   A measured rail, a rotated load copy and a tape or abort rail of rule 16 are as outside. Outside
+   a tape region sentences 1 to 3 hold as written. The records of a run are then removed by the
+   adjoint run on the same tape (rule 17 *Memory*).
+
    **In-place form.** `y = load p; y_1 = g_1(y, …); …; y' = g_n(y_{n−1}, …); store y', p` on
-   the same SSA pointer with no memory version change between the load and the store, where
+   the same cell with no memory version change between the load and the store (or with
+   the changes *Readers* admits), where
    every step `g_i` is a `cq_theta` of the previous value (rules 2, 10) or a rule-6 bijection
    in it, is
 
@@ -567,6 +594,18 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    address rail and the steps' other operands are uncomputed after the second swap when their
    producer is a template; one that is a bus load copy is overtaken by the form (a memory
    version change): sentence 1 un-copies it after the second swap and does not free it (`*p += *q`: the copy of `*q`; `**pp += 3`: that of `*pp`).
+   - *Same cell.* The load's and the store's pointers are one SSA value, or `getelementptr`s of
+     one source type with the same index values over the same cell. Across merges (-O1 sinks the
+     arms' stores into their join; LICM loads a cell before a loop, carries it in a `phi` and
+     stores it after) the chain is the set of values that hold the cell: a load of it, a `trunc`
+     (`nuw` or the range fact) or `zext` of a chain value, a step of one, and a `phi` of chain
+     values (a `phi` of pointers in the same block names each incoming edge's cell). A store of a
+     chain value to its cell stores nothing, and each step is its gate on the cell at the step's
+     own position under that position's predicate (two arms rotating one cell under quantum
+     predicates are two controlled Ry on the cell, rule 10), when every chain value is read by
+     the chain alone, no step, other bus access or memory version change lies between a chain
+     value and its reader, and every path from a chain value that is not a load reaches its
+     reader. Otherwise the store is lowered as written.
    - *Width casts.* `y = load T p; trunc T y to U` (`nuw`, or a range fact that the high bits
      are 0), the steps at `U`, `zext U to T; store T, p` is the form at width `U` (a `_Bool`
      cell: `qram_swap_i1`, `ry_i1`, `qram_swap_i1`); the high bits stay in the cells (§1.3).
@@ -594,6 +633,10 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      other kind, a change whose address is not computable at that point, or an address rail `p`, makes `d` the constant 0 (the copy, no branch). A classical address is computable at that point when it is a
      `getelementptr`/cast chain over values live there, wherever the IR places the chain: the
      compiler computes it there (164).
+     The same holds where `y` is the form's own load and changes lie between it and the store
+     (`if (*p) *q ^= o; *p ^= f`): the interval then runs from the load. Where no change of the
+     interval comes before the others on every path (a change in a branch's arm), `d` and the one
+     copy are taken at the interval's start, right after its load or preceding store.
      Another reader of `y`, or of a step value before the first `cq_theta` step, reads a plain
      load taken before the swap-out (the bijections recomputed on that copy); every later reader
      of `y'` (no branch) ONE plain load taken right after the swap-in. A value at or
@@ -1176,7 +1219,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     inverse gate), and a load un-copied inside the region reverses into itself. This holds whatever
     the cell holds (rule 3 asks nothing about it): after a region that holds `g++` on a bus cell and
     no later flush point, the cell reads `g − 1`. An overwriting store is a kept store, a flush
-    point, and stays forward; an update of a host-resident object (rule 20) is classical code, no
+    point, and stays forward, except inside a tape region (rule 5): there it is no flush point but a
+    recorded gate, reversed like any other as `cells ^= v; slot ↔ cells` on the same slot, and the
+    load and un-copy of an overtaken copy reverse into themselves on the same tape rail. A run of
+    `R` on tape `id` and a later run of `cq_invert(R)` on it return every rail of the tape to `|0⟩`
+    on each branch where both ran under the same control and the cells `R` read are as `R` left
+    them; a branch whose control is off in a run is not touched by that run. An update of a host-resident object (rule 20) is classical code, no
     gate, and runs forward. A cell beside a register: 214.
     **A value made in the region and read after its `end`.** A rail made inside the region crosses
     the `end` only where a rule keeps it (a measured rail, a rotated register, a kept store's rail,
@@ -1421,16 +1469,32 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       `p` and a zero-initialised constant cell of the loaded type, with no branch. A store to
       such an object stays the plain instruction when no quantum predicate is in scope at it.
       An object is host-resident iff it is
-      (a) a global with `isConstant()`; or
+      (a) a global with `isConstant()`;
       (b) an `alloca` with an untainted size whose every transitive user, through such
       `getelementptr`s, is: a load; a store THROUGH it of an untainted value with no quantum predicate in scope; a lifetime or
       debug intrinsic; an `icmp`; or a memory intrinsic with an untainted length and no quantum
       predicate in scope that writes it (`memset` of an untainted byte, a copy from a
-      host-resident source) or reads it into a host-resident destination.
+      host-resident source) or reads it into a host-resident destination; or
+      (c) a global with local linkage (`internal`, `private`) and an initializer that is not
+      `isConstant()`, whose every transitive user in the module, through such `getelementptr`s
+      (a constant-expression `getelementptr` of it is one), is a user (b) lists, under (b)'s
+      conditions.
       Any other user makes the `alloca` bus-resident. The test is local to one lowered function
       body (asked per clone) and is one monotone fixpoint with taint (rule 3): every `alloca`
       starts host-resident, a failing user demotes it, its loads become rails, and the test
-      repeats. Rules 23 and 24 each add one case. The bytes of a host-resident object are on
+      repeats. For (c) the test is the module's, in the same fixpoint: a user's conditions are
+      asked in every clone of its function, and one clone in which an index or the stored
+      value is tainted or a quantum predicate is in scope at the user (in a `_ctl` clone always)
+      demotes the global in every clone. The clones asked are those reached from a function's
+      own symbol, a `-cq-roots` clone, or a table clone of a function the module takes the
+      address of or a root list names (rule 27); a table clone of any other function, and a
+      clone only it reaches, has no caller in view and is not asked. A plain store into a (c)
+      global is not a template on SSA values (rule 19: its callee under a quantum predicate is
+      the `_ctl` clone, whose store then demotes the global), and a load of a (c) global that
+      some instruction writes places a twin as a bus load does (rule 18: the twin reads it
+      again). A global with external
+      linkage is bus-resident unless (a): another module may store anything into it.
+      Rules 23 and 24 each add one case. The bytes of a host-resident object are on
       the bus all the same: an access that reaches them any other way reads HOST cells.
     - **Address arithmetic.** A `getelementptr` with a tainted base or index is 64-bit template
       arithmetic into an address rail: each tainted index brought to `i64` (`sext_<W>_to_i64`

@@ -167,6 +167,18 @@ Operand LoweringContext::operand(const Value *orig) {
   spine::Shared &sh = *impl->sh;
   auto it = sh.binds.find(orig);
   if (it == sh.binds.end()) {
+    // CR rule 3 (cq-ff5xx): a skipped zext (Views.cpp) read where no narrow form is taken (a loop module's carried start
+    // whose header phi the spine would have viewed): its wide value, the zext template of its source, made here once.
+    if (auto *z = dyn_cast<ZExtInst>(orig); z && sh.narrowSkipped.count(z)) {
+      Operand src = operand(z->getOperand(0));
+      if (!src.handle)
+        return Operand{B().CreateZExt(src.v, z->getType()), false};
+      abi::TemplateSpec spec;
+      spec.op = "zext";
+      spec.w = RailType{Kind::Int, z->getSrcTy()->getIntegerBitWidth()};
+      spec.to = RailType{Kind::Int, z->getType()->getIntegerBitWidth()};
+      return Operand{emitTemplate(spec, {src}, orig), true};
+    }
     if (isa<Argument>(orig) || isa<Instruction>(orig))
       internalError("spine: " + describe(orig) + " has no value in the new IR (not lowered yet)", orig);
     if (isa<InlineAsm>(orig))

@@ -863,7 +863,7 @@ its fields; a format entry when the fields its format string consumes are writte
   place (the rail exists from its `alloc`); a `free` recorded inside the region is performed no earlier than the
   last reversed gate on its rail and no later than the end of the reversed list (the rail is `|0⟩` there, so its qubits may serve the next rail). A measurement, a bus store or an effect entry performed at its call inside the region has
   no inverse: it flushes the gates recorded before it forward (it needs them) and is
-  performed in place, the store's slot kept (§1.10); only the gates recorded after the last such event are reversed at `end`. A
+  performed in place, the store's slot kept (§1.10; a store inside a tape region, §1.16, is a gate instead); only the gates recorded after the last such event are reversed at `end`. A
   bus load and a bus swap are self-inverse gates; a tape write is an XOR gate and an abort flag
   is bookkeeping. Regions nest; `begin`/`end` are events of the host execution, so a region may
   be opened or closed under classical control, in a loop, or across a function return. A marker
@@ -933,6 +933,26 @@ it.
   literal loaded into a scratch rail by X gates and unloaded after, or a constant adder.
   W = 1: add and sub are CX(s, d); addc is X(h) when lit is odd.
 - **Ex.** 01, 214 (inside a region, replayed inverted).
+
+### 1.16 Tape regions: `cqrt_keep_begin`, `cqrt_keep_end`, `cqrt_keep_<W>`
+- **Sig.** `void @cqrt_keep_begin(i32 id)`, `void @cqrt_keep_end()`, `i32 @cqrt_keep_<W>()` → h.
+- **Sem.** CR rule 5 *Tape region*. Tape `id` is a list of rails that lives for the shot, with a
+  cursor. `begin` opens a region on tape `id` with the cursor at 0; `end` closes the innermost open
+  region. Regions nest (the innermost is the open one), and they are events of the host execution
+  like §1.13's. `cqrt_keep_<W>()` returns the open tape's rail at the cursor and advances it: on
+  the tape's first run a fresh `|0⟩` rail of width W, appended to the tape; on every later run the
+  rail the first run appended at that position, in whatever state it is. A
+  `cqrt_qram_store_<W>*` called while a region is open takes its slot the same way (as wide as the
+  cells) instead of a fresh slot, and is then a gate like any other: inside a `cqrt_invert` region
+  it is no flush point, it is recorded and replayed reversed as `cells ^= v; slot ↔ cells` on the
+  same slot (`_controlled`: under the control as it is at the replay). With no region open, a store
+  is as §1.10 and §1.13 say.
+- **Abort.** A run that takes a rail of another width than the tape's first run took at that
+  position, or reaches `end` with the cursor not at the tape's length (a later run), or calls
+  `cqrt_keep_<W>` or `end` with no region open, aborts the process with a message.
+- **Rails.** A tape rail is never passed to `cqrt_free`. It may be an operand of any gate.
+- **Impl.** Bookkeeping (c): no gate of its own. Allocation happens at the call, also inside a
+  `cqrt_invert` region (§1.13: allocations are not gates).
 
 ## 2. Templates (`cq_template_*`)
 

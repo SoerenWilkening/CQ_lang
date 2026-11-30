@@ -21,6 +21,7 @@ A CQ program is a C program. `CQ.h` is included automatically and adds four prim
 | `cq_phi(a)` | Multiplies the amplitude of the current branch by e^(ia). |
 | `cq_measure(x)` | Measures `x` and returns the classical outcome, with the type of `x`. |
 | `cq_invert_begin()` … `cq_invert_end()` | The enclosed code runs as its adjoint. |
+| `cq_tape_begin(id)` … `cq_tape_end()` | The enclosed code's overwriting stores keep their records on tape `id`, on the same qubits every run, so running the code's adjoint on the same tape removes them. |
 
 Nothing is declared quantum. A value is quantum when it derives from a `cq_theta` result, through
 arithmetic, memory, calls and pointers; everything else is classical and runs as ordinary host code.

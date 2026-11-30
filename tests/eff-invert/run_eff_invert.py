@@ -46,6 +46,9 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            "clone_rot.O1.ll": ["p12"],
            "invert_measure.O1.ll": ["p_meas"],
            "invert_flush.O1.ll": ["p_flush"],
+           # cq-ncv3h: a loop's reverse read by a predicate before the region is placed before its begin (the evaluator's
+           # invert_unc_outside rejects an _unc of a pre-region rail inside the region)
+           "invert_cleanup.O1.ll": ["p_cleanup"],
            "loop_flush.O1.ll": ["lf_meas", "lf_pre", "lf_k", "lf_c3"],   # cq-1zt6z; lf_k, lf_c3 (a trip under a trip predicate): owed, FAIL
            "guard.O1.ll": ["p_guard"],
            "mem_clone_global.O1.ll": ["i12"],
@@ -59,11 +62,20 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # Rule 17 M2a: a register updated in a classically bounded loop of a region. rl_cross's operand reads the
            # previous trip's register (no in-place form, forward). rl_carried needs rule 10 through a view in a rolled loop
            # (owed, CR §8): a note, and it FAILS against the full reversal.
+           "region_operand.O1.ll": ["rop_xor", "rop_bfirst", "rop_add"],   # cq-unjzy: the operand read after the end
+           "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit
+           # cq-8dhs6: KEPT_ONLY_BEHIND_D below. Its entries ikc_fwd and ikc_load are owed to the §6 run: the C oracle's
+           # F^-1(s) search (cqo_rt.c) does not converge on them (cq-stohd)
+           "invert_kept_cell.O1.ll": [],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
            "invert_chain.O1.ll": ["inv_chain"],   # cq-avqv3: a table twin undoes a rule 6 chain readers first
            "dup_begin.O1.ll": ["p_dup"],
            "dup_end.O1.ll": ["p_dupend"],
            "invert_arm.O1.ll": ["p_armpair", "p_armbegin", "p_armend", "p_armnest"]}
+# cq-8dhs6 (rule 5 Readers): in these functions' lowered bodies every bus store lies in the arm d = 0 of a disjointness
+# test (`and i1` of two `icmp uge`); the arm d = 1 is the in-place form. A kept store on the path d = 1 runs forward
+# inside a cq_invert region and leaves garbage; the §6 checker misses it on ikc_load (it runs basis states).
+KEPT_ONLY_BEHIND_D = {"invert_kept_cell.O1.ll": re.compile(r"@(?:fwd|load|__cq_q_(?:fwd|load)_\w+)\(")}
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(|call void asm")
 ERRORS = {}
 MARKER = re.compile(r"call void @(?:__cq|cqrt)_invert_(begin|end)\(")
@@ -72,6 +84,27 @@ MARKER = re.compile(r"call void @(?:__cq|cqrt)_invert_(begin|end)\(")
 def body(module: str, fn: str) -> str:
     m = re.search(r"^define [^\n]*@" + re.escape(fn) + r"\(.*?^}", module, re.S | re.M)
     return m.group(0) if m else ""
+
+
+def stores_outside_d(fn_text: str) -> list:
+    """The labels of blocks holding a cqrt_qram_store_ not reached only from the false edge of a d test."""
+    blocks = re.split(r"\n(?=\d+:)", fn_text)
+    label = lambda b: m.group(1) if (m := re.match(r"(\d+):", b)) else "entry"
+    defs = dict(re.findall(r"(%[\w.]+) = (.*)", fn_text))
+    def is_d(c):   # an and-tree of `icmp uge` (several changes: the AND of their tests)
+        m = re.match(r"and i1 (%[\w.]+), (%[\w.]+)", defs.get(c, ""))
+        return bool(m) and all(defs.get(x, "").startswith("icmp uge") or is_d(x) for x in m.groups())
+    bad = []
+    for b in blocks:
+        if "@cqrt_qram_store_" not in b:
+            continue
+        me = label(b)
+        preds = [p for p in blocks if re.search(r"\bbr .*label %" + me + r"\b", p)]
+        ok = len(preds) == 1 and any(is_d(c) and f == me for c, f in
+                                     re.findall(r"br i1 (%[\w.]+), label %\d+, label %(\d+)", preds[0]))
+        if not ok:
+            bad.append(me)
+    return bad
 
 
 def lower(a, src: Path, dest: Path):
@@ -115,6 +148,14 @@ def main() -> int:
         if re.search(r"@__cq_q_\w*_adj\b", text):
             failures += 1
             print(f"FAIL {name}: an _adj clone (retired, CR §1.4)")
+        if name in KEPT_ONLY_BEHIND_D:
+            fns = re.findall(r"^define [^\n]*?(@[\w.]+)\(", text, re.M)
+            fns = [f for f in fns if KEPT_ONLY_BEHIND_D[name].match(f + "(")]
+            bad = {f: stores_outside_d(body(text, f[1:])) for f in fns}
+            bad = {f: b for f, b in bad.items() if b}
+            failures += bool(bad) or not fns
+            print(f"{'ok' if fns and not bad else 'FAIL':4} {name}: kept stores only behind d" +
+                  ("" if fns else " (no function matched)") + "".join(f"\n     {f}: blocks {b}" for f, b in bad.items()))
         for e in entries:
             if a.entry and e not in a.entry:
                 continue

@@ -2267,6 +2267,25 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
   if ((opc != Instruction::Add && opc != Instruction::Xor && opc != Instruction::Sub) ||
       I.getOperand(0) == I.getOperand(1))
     return false;
+  SmallPtrSet<const Instruction *, 32> after = regionAfter(I, sh.dt(*I.getFunction()));
+  // The original instructions a path from I reaches without a back edge (I's block after I included).
+  SmallPtrSet<const BasicBlock *, 16> fwdBlocks;
+  {
+    DominatorTree &DT = sh.dt(*I.getFunction());
+    SmallVector<const BasicBlock *, 8> work(successors(I.getParent()));
+    while (!work.empty()) {
+      const BasicBlock *b = work.pop_back_val();
+      if (!DT.dominates(b, I.getParent()) && fwdBlocks.insert(b).second)
+        append_range(work, successors(b));
+    }
+  }
+  auto forwardOf = [&](const Instruction *U) {
+    return fwdBlocks.count(U->getParent()) || (U->getParent() == I.getParent() && I.comesBefore(U));
+  };
+  // A commutative update (add, xor) updates either operand's register. An operand read after the end is not the one
+  // updated while the other qualifies: after the end every chain value is the register's rail (cq-unjzy: `b ^= a` as
+  // `xor a, b`, a read after the end, must not become a's gate). The oracle (OracleInstr.cpp asUpdate) chooses the same.
+  for (unsigned pass = 0; pass < 2; ++pass)
   for (unsigned i = 0; i < (opc == Instruction::Sub ? 1u : 2u); ++i) {
     Value *Y = I.getOperand(i), *O = I.getOperand(1 - i);
     if (inLoop && !sh.regionLoopPhis.count(Y))
@@ -2289,7 +2308,15 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
                 return u.get() == &I || is_contained(aliases, u.get());
               }));
     };
-    SmallPtrSet<const Instruction *, 32> after = regionAfter(I, sh.dt(*I.getFunction()));
+    bool oldAfterEnd = any_of(Y->users(), [&](const User *u) {
+      auto *U = dyn_cast<Instruction>(u);
+      if (!U || U == &I || U->getFunction() != I.getFunction() || after.count(U) || !forwardOf(U))
+        return false;
+      auto *P = dyn_cast<PHINode>(U);
+      return !(P && all_of(P->incoming_values(), chainValue));
+    });
+    if (oldAfterEnd != (pass == 1))
+      continue;
     bool copy = false, last = true;
     for (const Value *V : aliases)
       for (const User *u : V->users()) {

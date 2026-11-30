@@ -771,7 +771,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
   // Values of the loop read after it, and the exit-block phis identified with a header phi.
   std::vector<PHINode *> hphis;
   for (PHINode &h : H->phis())
-    hphis.push_back(&h);
+    if (!bus::inPlaceOnCell(ctx, h))   // rule 5 Same cell: the cell carries it
+      hphis.push_back(&h);
   auto headerPhiWithNext = [&](const Value *v) -> PHINode * {
     for (PHINode *h : hphis)
       if (h->getIncomingValueForBlock(latch) == v)
@@ -904,6 +905,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     for (Instruction &I : *b) {
       if (multi || general)
         break;   // multi-exit form: read below
+      if (bus::inPlaceOnCell(ctx, I))
+        continue;   // rule 5 Same cell: read by its chain alone
       bool outside = false;
       for (const Use &U : I.uses()) {
         auto *ui = cast<Instruction>(U.getUser());
@@ -2083,6 +2086,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       underClassical(local.find(b)->second, {b}, {}, {}, [&](const Pred &lpb) {
       if (b != H)
         for (PHINode &P : b->phis()) {
+          if (bus::inPlaceOnCell(ctx, P))
+            continue;
           if (boundThisTrip.count(&P)) {
             // cq-t30vh: the sub-unit bound P on its own paths; its tail's edges into its continuation hold on the others.
             std::vector<std::pair<Pred, Operand>> tailArms;
@@ -2333,6 +2338,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       }
       underClassical(acc, {b}, {}, {}, [&](const Pred &lpb) {   // cq-jws5r
       for (PHINode &P : b->phis()) {
+        if (bus::inPlaceOnCell(ctx, P))
+          continue;
         if (armBound.count(&P)) {
           // cq-quhmu: the loop bound P on its own paths; its tail's edges into its continuation hold on this evaluation's.
           std::vector<std::pair<Pred, Operand>> tailArms;
@@ -2573,6 +2580,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
             terms.push_back(t);
           }
           for (PHINode &P : b->phis()) {
+            if (bus::inPlaceOnCell(ctx, P))
+              continue;
             if (!isQ(&P)) {
               classicalPhi(P);
               continue;
@@ -2619,6 +2628,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       }
       underClassical(acc, {b}, {}, {&f}, [&](const Pred &lpb) {
       for (PHINode &P : b->phis()) {
+        if (bus::inPlaceOnCell(ctx, P))
+          continue;
         if (!isQ(&P)) {
           classicalPhi(P);
           continue;

@@ -33,7 +33,8 @@ void lowerLoad(LoweringContext &, llvm::LoadInst &, bool unguarded = false);
 void lowerStore(LoweringContext &, llvm::StoreInst &);
 // Rule 5 In-place form: called by the spine's dispatch for every original instruction. Before: emits what the form asks
 // ahead of I (Readers: the test d and the copy before the first change of an interval; a part that ends at a reader);
-// true when I itself emits nothing (a load or step of a form). After: the copy taken right after a form's preceding store.
+// true when I itself emits nothing (a load or step of a form). After: the test d and the copy right after an interval's
+// start (its load or preceding store) when no change of the interval comes before the others on every path.
 bool inPlaceBefore(LoweringContext &, llvm::Instruction &);
 void inPlaceAfter(LoweringContext &, llvm::Instruction &);
 // Is original instruction I a step a rule-5 in-place form runs on its cell (h = swap-in of the cell, the steps on h)? Such a

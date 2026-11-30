@@ -102,7 +102,7 @@ bool isMarkerFence(const Instruction &I) {
   return isMarker(prev, "__cq_invert_begin") || isMarker(next, "__cq_invert_end");
 }
 
-void lowerMarker(LoweringContext &ctx, CallInst &marker) {
+void lowerMarker(LoweringContext &ctx, CallInst &marker, ArrayRef<Value *> *live) {
   bool begin = isMarker(&marker, "__cq_invert_begin");
   if (!begin && !isMarker(&marker, "__cq_invert_end"))
     internalError("eff-invert: lowerMarker on a call that is no cq_invert marker", &marker);
@@ -110,7 +110,7 @@ void lowerMarker(LoweringContext &ctx, CallInst &marker) {
   abi::CoreSpec spec{begin ? abi::Core::InvertBegin : abi::Core::InvertEnd};
   CallInst *c = ctx.B().CreateCall(abi::declare(M, spec));
   if (begin)
-    ctx.unc().openInvert(c);
+    ctx.unc().openInvert(c, live);
   else
     ctx.unc().closeInvert(c);
 }

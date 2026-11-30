@@ -2359,6 +2359,8 @@ void Walker::emitBlock(BasicBlock *b) {
   for (PHINode &phi : b->phis()) {
     sh.cur = &phi;
     visited.insert(&phi);
+    if (bus::inPlaceOnCell(ctx, phi))
+      continue;   // rule 5 Stores at a join: the phi of values of a store each edge's form made
     if (tailOf.count(b) && spine::isQ(ctx, &phi) && !unitBoundPhis.count(&phi)) {   // a loop of the tail bound it: below
       tailMerge(phi);
       blockDefs.push_back(&phi);
@@ -2593,7 +2595,27 @@ void Walker::emitBody(BasicBlock *b) {
     visited.insert(&I);
     if (sh.hoisted.count(&I))
       continue;   // lowered before an in-place rotation that -O1 placed it after (cq-su3p)
+    std::vector<Value *> beginLive;
+    if (openRegions.empty() && isa<CallInst>(I) && cast<CallInst>(I).getCalledFunction() &&
+        cast<CallInst>(I).getCalledFunction()->getName() == "__cq_invert_begin") {
+      // cq-ncv3h (rule 17): the handles an instruction not lowered yet reads, as maybeFlush finds them; the rest is
+      // uncomputed before the begin.
+      for (auto &[orig, ops] : sh.binds) {
+        SmallVector<const Use *, 8> uses;
+        spine::readingUses(sh, orig, uses);
+        if (any_of(uses, [&](const Use *U) {
+              auto *ui = dyn_cast<Instruction>(U->getUser());
+              return ui && !visited.count(ui);
+            }))
+          for (const Operand &o : ops)
+            if (o.handle)
+              beginLive.push_back(o.v);
+      }
+      fenv::liveState(ctx, [&](const Instruction &i) { return visited.count(&i) != 0; }, beginLive);
+      sh.beginLive = &beginLive;
+    }
     spine::dispatch(ctx, I);
+    sh.beginLive = nullptr;
     spine::mintPackedForPhi(ctx, I);
     spine::ruleSixAfter(ctx, I);
     spine::ruleSixRetry(ctx);

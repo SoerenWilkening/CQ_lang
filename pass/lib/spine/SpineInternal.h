@@ -98,6 +98,9 @@ struct Shared {
   const loops::KOptions &KO;
   llvm::Function *orig = nullptr;      // S.F of the construct() run
   llvm::Function *out = nullptr;       // where the new IR goes
+  // cq-ncv3h (rule 17): set by the walker while it dispatches a __cq_invert_begin outside quantum arms: the handles a
+  // later instruction still reads (null in a loop unit, whose trips flush after their walk).
+  const std::vector<llvm::Value *> *beginLive = nullptr;
   llvm::IRBuilder<> B;
   // Insertion order, never pointer hash order: several walks over it emit (cq-fm68i).
   llvm::MapVector<const llvm::Value *, llvm::SmallVector<Operand, 4>> binds;

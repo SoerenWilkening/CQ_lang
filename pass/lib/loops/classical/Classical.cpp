@@ -1105,7 +1105,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   for (BasicBlock *b : L.blocks())
     for (Instruction &I : *b)
       for (const Use &us : I.uses())
-        if (auto *ui = dyn_cast<Instruction>(us.getUser()); ui && !L.contains(ui)) {
+        if (auto *ui = dyn_cast<Instruction>(us.getUser()); ui && !L.contains(ui) && !bus::inPlaceOnCell(ctx, I)) {
           if (auto *xp = dyn_cast<PHINode>(ui); cx && xp && xp->getParent() == exitB && L.contains(xp->getIncomingBlock(us)))
             continue;   // read by the exit block's phi on its edge: bound at T
           if (auto *xp = dyn_cast<PHINode>(ui);
@@ -1562,6 +1562,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     return Operand{np, q};
   };
   for (PHINode &p : header->phis()) {
+    if (bus::inPlaceOnCell(ctx, p))
+      continue;   // rule 5 Same cell: the cell carries it (its steps are gates on the cell)
     if (auto vc = viewCarried.find(&p); vc != viewCarried.end()) {
       inits.push_back({vc->second, true});   // cq-vmsoe: the register's rail itself
       continue;
@@ -1716,6 +1718,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   {
     unsigned k = 0;
     for (PHINode &p : header->phis()) {
+      if (bus::inPlaceOnCell(ctx, p))
+        continue;
       auto [v, q] = inits[k++];
       PHINode *np = ctx.B().CreatePHI(q ? handleTy(ctx.M.getContext()) : v->getType(), 2, p.getName());
       np->addIncoming(v, entryFrom);
@@ -2284,6 +2288,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   auto emitPhis = [&](BasicBlock *b, bool real) {
     Loop *tk = kTail.lookup(b);
     for (PHINode &p : b->phis()) {
+      if (bus::inPlaceOnCell(ctx, p))
+        continue;   // rule 5 Same cell: no value
       bool q = isQ(&p);
       if (tk && !kBound.count(&p) && !real) {
         // cq-t30vh (the spine's tailMerge): a tail phi on the outside paths merges those paths' incomings only, each under its
@@ -2516,7 +2522,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     };
     const Pred uf = factAt(u);
     for (PHINode &p : s->phis()) {
-      if (edgeVal.count({&p, u}) || edgeFieldsM.count({&p, u}))
+      if (edgeVal.count({&p, u}) || edgeFieldsM.count({&p, u}) || bus::inPlaceOnCell(ctx, p))
         continue;
       // A phi a K-unit bound, whose real edges are all from outside it: the unit's value where none of this edge's arms holds.
       Loop *kp = nullptr, *kr = nullptr;
@@ -2677,7 +2683,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       }
     }
     for (PHINode &p : s->phis()) {
-      if (!isQ(&p) || edgeSeed.count({&p, u}) || edgeVal.count({&p, u}) || (kBound.count(&p) && kunit(u)))
+      if (!isQ(&p) || edgeSeed.count({&p, u}) || edgeVal.count({&p, u}) || (kBound.count(&p) && kunit(u)) ||
+          bus::inPlaceOnCell(ctx, p))
         continue;   // (a phi a K-unit bound takes the unit's value on its edges)
       Value *v = p.getIncomingValueForBlock(u);
       Operand o = ctx.operand(v);
@@ -3656,8 +3663,15 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       BasicBlock *sx = SU.multi() ? SU.cont : exits::liveExit(*sl);
       if (!sx || !L.contains(sx))
         unimplemented("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
-      if (!c3 && sc == Case::ClassicalBound && anyReal && sl->getExitingBlock() && SU.abort.empty() && tripLocal(*sl, L)) {
-        // A trip-local sub-loop (176): its own unit, entered from the segment just opened at its header.
+      if (!c3 && sc == Case::ClassicalBound && (anyReal || anyLin) && sl->getExitingBlock() && SU.abort.empty() &&
+          tripLocal(*sl, L)) {
+        // A trip-local sub-loop (176): its own unit, entered from the segment just opened at its header. cq-54tjb: a header
+        // the open flow falls into (no classical branch before it: a constant trip count) gets that segment here, so its
+        // reverse runs in the trip as well, before a later gate on the rails it read (rule 5).
+        if (!anyReal) {
+          ctx.B().CreateBr(ob(b));
+          branchSeg(ob(b));
+        }
         BasicBlock *entry = cur;
         size_t nb = Out.size();
         auto sub = std::make_shared<Unit>(ctx, *sl);

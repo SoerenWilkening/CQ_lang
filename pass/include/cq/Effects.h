@@ -36,7 +36,10 @@ namespace cq::tape   { void lowerHostEffect(LoweringContext &, llvm::CallBase &)
 namespace cq::invert { // cq-4593 (cq-arch 2026-11-02, CR rule 17, §1.3): a __cq_invert_begin/_end call becomes
                        // cqrt_invert_begin/_end where the walker reaches it (the region's code is lowered as
                        // anywhere else); CQ.h's asm fence beside a marker (isMarkerFence) emits nothing.
-                       void lowerMarker(LoweringContext &, llvm::CallInst &marker);
+                       // live (a begin only): the handles a later instruction still reads; with it, what nothing
+                       // reads any more is uncomputed before the begin (cq-ncv3h, Uncompute::openInvert).
+                       void lowerMarker(LoweringContext &, llvm::CallInst &marker,
+                                        llvm::ArrayRef<llvm::Value *> *live = nullptr);
                        bool isMarkerFence(const llvm::Instruction &); }
 namespace cq::fenv   { void lowerConstrained(LoweringContext &, llvm::CallBase &);
                        void lowerFenvCall(LoweringContext &, llvm::CallBase &);
