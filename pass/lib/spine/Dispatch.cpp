@@ -406,8 +406,11 @@ void lowerCall(LoweringContext &ctx, CallBase &CB) {
     // gates. A match outside the arm was made a per-depth split of the tail before the final taint
     // (eff-invert splitMarkerPaths).
     bool opened = ctx.unc().invertOpen();
-    invert::lowerMarker(ctx, *CI);   // rule 17: the run-time pair (§1.3)
     Shared &sh = shared(ctx);
+    // cq-ncv3h (rule 17: no uncompute of a rail allocated before the region inside it): with the walker's live handles,
+    // a loop's reverse that nothing reads past the begin runs before it.
+    ArrayRef<Value *> live = sh.beginLive ? ArrayRef<Value *>(*sh.beginLive) : ArrayRef<Value *>();
+    invert::lowerMarker(ctx, *CI, c == Class::InvertBegin && sh.beginLive ? &live : nullptr);   // rule 17 (§1.3)
     if (c == Class::InvertBegin) {
       sh.regions.emplace_back();   // the registers of the region (owner 2026-11-26)
       return;

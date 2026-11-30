@@ -1414,6 +1414,7 @@ int cqe__check(int32_t h, const char *ctx) {
 
 /* Quiet existence test (no violation). */
 int cqe__exists(int32_t h) { return h >= 1 && (uint32_t)h <= nrails; }
+uint32_t cqe__nrails(void) { return nrails; }
 
 /* A rail's value as a cqe_val: one of the last VAL_RING views (the record holds no cqe_val); its words are the rail's,
  * so a write through it writes the rail. A caller uses it at once (never across VAL_RING more of them). */

@@ -46,6 +46,9 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            "clone_rot.O1.ll": ["p12"],
            "invert_measure.O1.ll": ["p_meas"],
            "invert_flush.O1.ll": ["p_flush"],
+           # cq-ncv3h: a loop's reverse read by a predicate before the region is placed before its begin (the evaluator's
+           # invert_unc_outside rejects an _unc of a pre-region rail inside the region)
+           "invert_cleanup.O1.ll": ["p_cleanup"],
            "loop_flush.O1.ll": ["lf_meas", "lf_pre", "lf_k", "lf_c3"],   # cq-1zt6z; lf_k, lf_c3 (a trip under a trip predicate): owed, FAIL
            "guard.O1.ll": ["p_guard"],
            "mem_clone_global.O1.ll": ["i12"],
