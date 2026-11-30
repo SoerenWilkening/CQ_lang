@@ -171,6 +171,10 @@ void coreRoles(Sig &S, const CallBase &CB) {
   case Core::InvertEnd:
     S.res = Res::None;   // rule 17: events of the host execution, no rail
     break;
+  case Core::Cell:   // BACKEND_ABI §1.10: (m, addr) -> the cell handle, no rail of its own (cellHandles checks its uses)
+    R.append({Role::Read, Role::Classical});
+    S.res = Res::Word;
+    break;
   }
   (void)CB;
 }

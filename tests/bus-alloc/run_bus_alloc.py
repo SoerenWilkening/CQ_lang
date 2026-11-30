@@ -15,12 +15,16 @@ probes/inplace.O1.ll, probes/inplace_loop.O1.ll: rule 5's in-place form, the sha
 are a kept store instead; each entry §6-equal to its C program (`--light`).
 probes/hostload.O1.ll (cq-cqt5b): rule 20 Host-resident, a constant-table load at a classical address under a quantum
 predicate is the host load (no bus access, no angle rail), reading 0 outside the object; each entry §6-equal (`--light`).
-probes/inplace_pred.O1.ll (cq-eo3vg): rule 5's in-place form under a quantum predicate: at a classical address uncontrolled
-_hl swaps around the controlled gate (a load copy of the same cell un-copied after the second swap), at an address rail
-_controlled swaps; each entry §6-equal (`--light`).
-probes/loadrelax.O1.ll (cq-eo3vg): rule 9, a bus load at a classical address under a quantum predicate that only the merge
-select under that predicate reads is the uncontrolled load (with its uncontrolled _unc); a load copy a store in the arm
-keeps stays _controlled; each entry §6-equal (`--light`).
+probes/inplace_pred.O1.ll (cq-eo3vg, cq-iyl1a): rule 5's in-place form under a quantum predicate: at a classical address
+the controlled gate on the cell handle (a load copy of the same cell, the flag, un-copied after it and not freed), at an
+address rail _controlled swaps; each entry §6-equal (`--light`).
+probes/loadrelax.O1.ll (cq-eo3vg, cq-iyl1a): rule 9, a bus load at a classical address under a quantum predicate that only
+the merge select under that predicate reads is the cell handle (no bus access); a load copy a store in the arm keeps stays
+_controlled; each entry §6-equal (`--light`).
+probes/cell.O1.ll (cq-iyl1a): rules 5, 9, 20 at a classical address: the in-place form's gates on the cell handle (plain,
+under a predicate, in cq_invert, in a callee and its _ctl clone), a load read through the cell handle (in a callee and its
+twin too), a measured load measured on the cell handle; a load copy that stays (read after an in-place gate on its cell,
+the value of a store) and a composite update under a predicate that keeps its swaps; each entry §6-equal (`--light`).
 """
 import argparse
 import re
@@ -71,8 +75,26 @@ CALLOC = {
     "c_rail_count": [KEPT_OR, ALLOC % ("4096", "16")],
     "c_classical": [r"@llvm\.umul\.with\.overflow\.i64\(", r"phi ptr \[ null, "],
 }
-# Rule 5 In-place form: entry -> does its body hold the form's swaps at i32?
+# Rule 5 In-place form: entry -> does its body hold the form at i32: the swaps at an address rail, at a classical address a
+# gate whose target is a cell handle (cq-iyl1a)?
 SWAP = r"@cqrt_qram_swap_i32"
+
+
+def cell_targets(b, w):
+    """The gates of body b whose target is a cqrt_cell_<w> result (BACKEND_ABI §1.10 Cell handle)."""
+    cells = set(re.findall(r"(%[\w.]+) = call i32 @cqrt_cell_" + w + r"\(", b))
+    out = []
+    for m in re.finditer(r"call void @cqrt_(\w+?)_" + w + r"(?:_qangle)?(_controlled)?\(([^)]*)\)", b):
+        op, ctl, args = m.group(1), m.group(2), [x.split()[-1] for x in m.group(3).split(",")]
+        args = args[1:] if ctl else args
+        t = args[1] if op in ("add", "sub", "copy") else args[0] if op in ("ry", "xorc", "addc") else None
+        if t in cells:
+            out.append(m.group(0))
+    return out
+
+
+def has_form(b, w="i32"):
+    return bool(re.search(SWAP.replace("i32", w), b)) or bool(cell_targets(b, w))
 INPLACE = {
     "inplace": {
         "ip_read_add": True,             # cq-q148y: a plain load's copy for the reader, the form at the store
@@ -103,20 +125,50 @@ HOSTLOAD = {
     "hl_oob": ([r"select i1 %cq\.hostin, ptr %\d+, ptr @__cq_zero\.i32"], [r"@cqrt_qram_"]),
 }
 # Rule 5 In-place form under a quantum predicate (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
-SWAP_HL = r"@cqrt_qram_swap_i1_hl\(i32 %\d+, i64 %\d+, i32 (%\d+)\)\n\s*call void @cqrt_ry_i1_controlled\(i32 %\d+, i32 \1, "
+# At a classical address the controlled gate acts on the cell handle (cq-iyl1a).
+CELL_RY = r"(%\d+) = call i32 @cqrt_cell_i1\(i32 %\d+, i64 %\d+\)\n\s*call void @cqrt_ry_i1_controlled\(i32 %\d+, i32 \1, "
 INPLACE_PRED = {
-    "ipp_classical": ([SWAP_HL], [r"@cqrt_qram_swap_\w+_controlled\("]),
-    "ipp_samecell": ([SWAP_HL + r"[^\n]*\n\s*call void @cqrt_qram_swap_i1_hl\([^\n]*\n\s*call void @cqrt_qram_load_i1_hl_unc\("],
-                     [r"@cqrt_qram_swap_\w+_controlled\("]),
+    "ipp_classical": ([CELL_RY], [r"@cqrt_qram_swap_", r"@cqrt_qram_load_"]),
+    "ipp_samecell": ([r"@cqrt_qram_load_i1_hl\(", CELL_RY + r"[^\n]*\n\s*call void @cqrt_qram_load_i1_hl_unc\("],
+                     [r"@cqrt_qram_swap_"]),
     "ipp_rail": ([r"@cqrt_qram_swap_i1_controlled\(i32 %\d+, i32 %\d+, i32 %\d+, i32 (%\d+)\)\n\s*call void "
                   r"@cqrt_ry_i1_controlled\(i32 %\d+, i32 \1, "], [r"@cqrt_qram_swap_i1_hl\("]),
 }
 # Rule 9 (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
 LOADRELAX = {
-    "lr_all": ([r"@cqrt_qram_load_i1_hl\(i32 %\d+, i64 %\d+\)\n\s*%\d+ = call i32 @cq_template_xor_i1_hl\(",
-                r"@cqrt_qram_load_i1_hl_unc\("], [r"@cqrt_qram_load_\w+_controlled"]),
+    "lr_all": ([r"(%\d+) = call i32 @cqrt_cell_i1\(i32 %\d+, i64 %\d+\)\n\s*%\d+ = call i32 @cq_template_xor_i1_hl\(i32 \1, "],
+               [r"@cqrt_qram_load_"]),
     "lr_store": ([r"@cqrt_qram_load_i8_hl_controlled\(", r"@cqrt_qram_store_i8_hl_controlled\("],
                  [r"@cqrt_qram_load_i8_hl\("]),
+}
+# Rules 5, 9, 20 at a classical address, the cell handle (cq-iyl1a): entry -> (patterns that must occur, must not).
+CELL_GATE = r"(%\d+) = call i32 @cqrt_cell_{w}\(i32 %\d+, i64 %\d+\)\n\s*call void @cqrt_{g}\("
+CELL_MEASURE = r"(%\d+) = call i32 @cqrt_cell_i1\([^\n]*\n\s*%\d+ = call i1 @cqrt_measure_i1\(i32 \1\)"
+NO_BUS = [r"@cqrt_qram_load_", r"@cqrt_qram_swap_"]
+CELL = {
+    "ce_inplace": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", CELL_MEASURE], NO_BUS),
+    "ce_add": ([CELL_GATE.format(w="i32", g="add_i32") + r"i32 %\d+, i32 \1\)\n\s*call void @cqrt_xorc_i32\(i32 \1, i32 6\)"],
+               NO_BUS),
+    # the add under the predicate is the composite: its swaps stay, uncontrolled at a classical address
+    "ce_pred": ([CELL_RY, r"@cqrt_qram_swap_i32_hl\("], [r"@cqrt_qram_swap_\w+_controlled\(", r"@cqrt_qram_load_"]),
+    "ce_load": ([r"(%\d+) = call i32 @cqrt_cell_i1\([^\n]*\n(?:[^\n]*\n)*?\s*(%\d+) = call i32 @cqrt_cell_i1\([^\n]*\n\s*"
+                 r"%\d+ = call i32 @cq_template_\w+_i1\(i32 \1, i32 \2\)"], NO_BUS),
+    "ce_stale": ([r"(%\d+) = call i32 @cqrt_qram_load_i1_hl\([^\n]*\n\s*(%\d+) = call i32 @cqrt_cell_i1\([^\n]*\n\s*"
+                  r"call void @cqrt_ry_i1\(i32 \2, [^\n]*\n\s*call void @cqrt_rz_i1\(i32 \1, [^\n]*\n\s*"
+                  r"call void @cqrt_qram_load_i1_hl_unc\(i32 \1, "], [r"@cqrt_qram_swap_"]),
+    "ce_store": ([r"(%\d+) = call i32 @cqrt_qram_load_i8_hl\([^\n]*\n(?:[^\n]*\n)*?\s*call void @cqrt_qram_store_i8_hl\([^)]*, i32 \1\)"],
+                 [r"@cqrt_qram_swap_"]),
+    "ce_invert": ([r"@cqrt_invert_begin\(\)(?:[^\n]*\n)*?\s*" + CELL_GATE.format(w="i1", g="ry_i1") +
+                   r"i32 \1, (?:[^\n]*\n)*?\s*call void @cqrt_invert_end\(\)"], NO_BUS),
+    "ce_callee": ([r"call fastcc void @__cq_q_rot_\w+_ctl\(", r"call fastcc void @__cq_q_rd_\w+_unc\("], NO_BUS),
+}
+# The callees of ce_callee at a classical index: rot in place on the cell handle (its _ctl clone controlled), rd and its
+# twin reading two cell handles.
+CELL_CALLEES = {
+    "rot": [CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, "],
+    "__cq_q_rot_000_ctl": [CELL_GATE.format(w="i1", g="ry_i1_controlled") + r"i32 %\d+, i32 \1, "],
+    "rd": [r"%\d+ = call i32 @cq_template_xor_i1\(i32 (%\d+), i32 (%\d+)\)"],
+    "__cq_q_rd_00_unc": [r"call void @cqrt_copy_i1\("],
 }
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(")
 
@@ -205,8 +257,8 @@ def check_inplace(a):
                 why.append("no lowered body")
             if SURFACE.search(b):
                 why.append("a CQ.h surface call is left")
-            if bool(re.search(SWAP, b)) != entries[fn]:
-                why.append("the form's swaps " + ("are missing" if entries[fn] else "are there"))
+            if has_form(b) != entries[fn]:
+                why.append("the form " + ("is missing" if entries[fn] else "is there"))
             c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
                                 "--entry", fn, "--light"], capture_output=True, text=True, cwd=ROOT / "checker")
             if c.returncode or "PASS" not in c.stdout + c.stderr:
@@ -237,6 +289,25 @@ def check_hostload(a, name="hostload", table=HOSTLOAD):
                             "--entry", fn, "--light"], capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode or "PASS" not in c.stdout + c.stderr:
             why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1][:400])
+        print(("FAIL " if why else "ok   ") + fn + ("" if not why else ": " + "; ".join(why)))
+        failures += bool(why)
+    return failures
+
+
+def check_cell_callees(a):
+    """cq-iyl1a: the callees of ce_callee (lowered by check_hostload's run of cell.O1.ll) hold the cell handle forms and
+    no bus access."""
+    if a.entry and "ce_callee" not in a.entry:
+        return 0
+    text = (OUT / "cell.lowered.ll").read_text()
+    failures = 0
+    for fn, must in CELL_CALLEES.items():
+        b = body(text, fn)
+        why = [] if b else ["no lowered body"]
+        why += [f"no {p}" for p in must if not re.search(p, b)]
+        why += [f"has {p}" for p in NO_BUS if re.search(p, b)]
+        if fn.startswith("rd") or fn.endswith("rd_00_unc"):
+            why += [] if len(re.findall(r"@cqrt_cell_i1\(", b)) == 2 else ["not two cell handles"]
         print(("FAIL " if why else "ok   ") + fn + ("" if not why else ": " + "; ".join(why)))
         failures += bool(why)
     return failures
@@ -311,6 +382,8 @@ def main():
     failures += check_hostload(a)
     failures += check_hostload(a, "inplace_pred", INPLACE_PRED)
     failures += check_hostload(a, "loadrelax", LOADRELAX)
+    failures += check_hostload(a, "cell", CELL)
+    failures += check_cell_callees(a)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)
     src, lowered = PROBES / "alloc.O1.ll", OUT / "alloc.lowered.ll"

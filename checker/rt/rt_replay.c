@@ -65,6 +65,7 @@ static const char *rp_chr(const char *s, char c) { /* strchr, never the program'
 void cqe__init(void);
 int cqe__trace_all(void);
 void cqe__violation(const char *what, int32_t h, const char *fmt, ...);
+int cqe__is_cell(int32_t h);         /* dispatch.c (cq-iyl1a) */
 void cqe__set_store_kept(int32_t h); /* core.c: the rail is the value or control rail of a bus store (rule 5) */
 
 void cqe__rp_put(cqe_rp_buf *b, const void *x, size_t n) {
@@ -720,8 +721,11 @@ int32_t __cqe_rp_enter(int32_t id, const char *desc, const uint64_t *argv, uint6
     open = dstack[i] != M_NONE;
   if (open)
     clones[w_id].nonleaf = 1;
+  int cellarg = 0; /* cq-iyl1a: a cell handle names cells, not a rail the key can describe */
+  for (int i = 0; c && c->nargs > 0 && i < c->nargs && !cellarg; ++i)
+    cellarg = c->kinds[i] == 'h' && cqe__is_cell((int32_t)(uint32_t)argv[i]);
   if (!st_on || !c || c->nargs < 0 || open || cqe__trace_all() || !cqe__rp_named() || !cqe__rp_dispatch_idle() ||
-      cqe__rp_prealloc()) {
+      cqe__rp_prealloc() || cellarg) {
     dpush(M_NONE);
     return 0;
   }

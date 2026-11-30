@@ -1387,12 +1387,15 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       cells at a classical address are fixed qubits, and `cell_<W>(m, p)` names them (§1.3). A
       load's value is the cell handle when sentence 1 of rule 5 would un-copy and free its copy
       (the cells hold the loaded value up to the last reader and every `_unc` that re-reads
-      it), under no predicate or under rule 9's condition: no copy, no `_unc`, no free, and the
-      handle is recomputed from `p` wherever it is needed again (a reverse loop, a twin). A
+      it), under no predicate or under rule 9's condition: no copy, no `_unc`, no free, and where
+      the handle is needed again it is the pushed handle (a reverse loop) or `cell_<W>(m, p)`
+      once more (a twin). A
       loaded value that is only measured is `measure_<W>` on the cell handle. A load copy that
       is kept (overtaken by a memory version change, the value of a kept store, rotated), one
-      under a predicate that rule 9 leaves controlled, and one whose value is an operand of a
-      bus access, a tape or effect entry or a call stay `qram_load_<W>_hl`. A store stays the
+      under a predicate that rule 9 leaves controlled, one whose value is an operand of a
+      bus access, a tape or effect entry or a call, one that an in-place gate updates (the C
+      program updates a copy) and a load of pointer type (`__cq_pointer` names its copy) stay
+      `qram_load_<W>_hl`. A store stays the
       bus store. The same holds for a global, a heap block and a pointer argument as for a
       local array: nothing is asked about the object.
 

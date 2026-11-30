@@ -912,9 +912,18 @@ CallInst *swapCell(LoweringContext &ctx, Type *U, Operand addr, Value *h, Value 
 // One form: steps [from, to) on the cell.
 void emitSteps(LoweringContext &ctx, const Form &F, unsigned from, unsigned to, Operand addr, Value *c) {
   LLVMContext &C = ctx.M.getContext();
-  CallInst *h = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, railTypeOf(F.U)}, {Constant::getNullValue(irTypeOf(C, railTypeOf(F.U)))});
+  // Rules 5, 20 (owner 2026-11-30, cq-iyl1a): at a classical address, when every step is its gate on the register (a
+  // rotation, or rule 6's in-place core gate: no predicate, add/xor), the steps act on the cell handle: no rail, no swap.
+  bool cell = !addr.handle && all_of(ArrayRef<Step>(F.steps).slice(from, to - from), [&](const Step &st) {
+    return st.kind == Step::Theta || (!c && st.kind == Step::Single && st.a.op && st.a.z &&
+                                      (StringRef(st.a.op) == "add" || StringRef(st.a.op) == "xor"));
+  });
+  CallInst *h = cell ? ctx.emitCore(abi::CoreSpec{abi::Core::Cell, railTypeOf(F.U)}, {mem(ctx), addr.v})
+                     : ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, railTypeOf(F.U)},
+                                    {Constant::getNullValue(irTypeOf(C, railTypeOf(F.U)))});
   ctx.unc().noteVersionChange(h);
-  swapCell(ctx, F.U, addr, h, c);
+  if (!cell)
+    swapCell(ctx, F.U, addr, h, c);
   Value *cur = h;
   for (unsigned i = from; i < to; ++i) {
     const Step &st = F.steps[i];
@@ -925,7 +934,7 @@ void emitSteps(LoweringContext &ctx, const Form &F, unsigned from, unsigned to, 
   }
   if (!F.S || storesData(F.S->getValueOperand()))   // rule 20 Data: the rail swapped back (an atomic add/sub/xor's too)
     announceData(ctx, addr, cur);
-  CallInst *in = swapCell(ctx, F.U, addr, cur, c);
+  Instruction *in = cell ? &*std::prev(ctx.B().GetInsertPoint()) : swapCell(ctx, F.U, addr, cur, c);
   // Rule 5: the steps' other operands are undone after the second swap, a bus load copy too (`*p += *q`: its un-copy at
   // an address rail may read this cell, 191; between the swaps the cell holds |0>).
   auto read = [&](Operand o) {
@@ -952,7 +961,8 @@ void emitSteps(LoweringContext &ctx, const Form &F, unsigned from, unsigned to, 
       read(ctx.operand(st.cond));
     }
   }
-  freeRail(ctx, cur);
+  if (!cell)
+    freeRail(ctx, cur);
 }
 
 // Does a value of the chain have a reader the next form's step, or S, does not account for?

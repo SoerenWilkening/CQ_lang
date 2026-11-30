@@ -171,6 +171,28 @@ class Scenarios(unittest.TestCase):
                 _, ev = sc(name)
                 self.assertEqual(viol(ev), want, [e for e in ev if e["ev"] == "violation"])
 
+    def test_cell_handle(self):
+        """cq-iyl1a: a cell handle's uses are the old forms' (load copy, in-place swaps, measured load copy)."""
+        ev = self.ok("cell_ops")
+        self.assertEqual([c[1] for c in cells(ev)], [0])   # only cb[1], rotated: QUANTUM; every other cell stayed HOST
+        meas = [r for r in live(ev) if r["role"] == "measured"]
+        self.assertEqual([(r["w"], r["v"]) for r in meas], [("i1", "0x0")])
+        self.assertEqual(len(live(ev)), 2)   # the measured copy and the rail d
+        ry = [e for e in ev if e["ev"] == "ry"]
+        self.assertEqual(len(ry), 1)
+        self.assertEqual(ry[0]["ctlv"], [1])
+        self.assertEqual([e["host"] for e in bus(ev, "load")][-2:], [1, 0])   # the measured copy reads the rotated cell
+        self.assertTrue(all(e["host"] == 1 for e in bus(ev, "load")[:-1]), bus(ev, "load"))
+        self.ok("cell_both_read")
+
+    def test_cell_violations(self):
+        for name, want in (("v_cell_free", ["cell_handle_forbidden"]), ("v_cell_bus", ["cell_handle_forbidden"]),
+                           ("v_cell_tape", ["cell_handle_forbidden"]), ("v_cell_result", ["cell_handle_forbidden"]),
+                           ("v_cell_overlap", ["cell_overlap"])):
+            with self.subTest(name):
+                _, ev = sc(name)
+                self.assertEqual(viol(ev), want, [e for e in ev if e["ev"] == "violation"])
+
     def test_widths(self):
         ev = self.ok("widths")
         slots = [r for r in live(ev) if r["role"] == "tape_slot"]
@@ -304,6 +326,42 @@ def roles_count(ev):
 
 for _n in REFS:
     _add(_n)
+
+
+class CellForms(unittest.TestCase):
+    """cq-iyl1a: hand-made lowerings that use cqrt_cell_<W> (cell/) are §6-equal to the references, which use the old
+    forms, and to the C program; a mutant whose in-place gate acts on the neighbouring cell is rejected."""
+    CELL = HERE / "cell"
+    CHECKER = ROOT / "checker"
+
+    def user(self, lowered):
+        return subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(ROOT / "tests/bus-alloc/probes/inplace_pred.O1.ll"),
+                               "--lowered", str(lowered), "--entry", "ipp_classical", "--light"],
+                              capture_output=True, text=True, cwd=self.CHECKER, timeout=1200)
+
+    def test_user(self):
+        c = self.user(self.CELL / "ipp_classical.lowered.ll")
+        self.assertEqual(c.returncode, 0, c.stdout[-3000:] + c.stderr[-3000:])
+
+    def test_mutant_rejected(self):
+        src = (self.CELL / "ipp_classical.lowered.ll").read_text()
+        cell = "%19 = call i32 @cqrt_cell_i1(i32 %2, i64 %17)"
+        self.assertEqual(src.count(cell), 1)
+        mut = Path(WORK.name) / "ipp_classical.mutant.ll"
+        mut.write_text(src.replace(cell, "%cq.mut = add i64 %17, 1\n  " + cell.replace("%17)", "%cq.mut)")))
+        c = self.user(mut)
+        self.assertEqual(c.returncode, 1, c.stdout[-3000:] + c.stderr[-3000:])
+        self.assertIn("FAIL: the lowered program differs from the C program", c.stdout + c.stderr)
+
+    def test_references(self):
+        out = Path(WORK.name) / "cell.json"
+        subprocess.run([sys.executable, "-m", "cqcheck", "run", "60_qft", "207_theta_of_load_copy", "67_static_global_slot",
+                        "--ours", str(self.CELL / "ours"), "--oracle", "both", "--json", str(out)],
+                       capture_output=True, text=True, cwd=self.CHECKER, timeout=1200)
+        rows = [json.loads(l) for l in out.read_text().splitlines() if l.strip()]
+        for v in rows:   # the structural verifier is the pass's: not judged here
+            self.assertEqual((v["example"], v["s6"], v["c_oracle"]), (v["example"], "pass", "pass"), v["reasons"][:5])
+        self.assertEqual(len(rows), 3)
 
 if __name__ == "__main__":
     unittest.main()

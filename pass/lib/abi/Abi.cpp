@@ -475,6 +475,7 @@ const CoreInfo kCores[] = {
     {Core::Addc, "addc", WidthUse::Any, false, false, false, false},
     {Core::Add, "add", WidthUse::Any, false, false, false, false},
     {Core::Sub, "sub", WidthUse::Any, false, false, false, false},
+    {Core::Cell, "cell", WidthUse::Any, false, false, false, false},
 };
 
 const CoreInfo &coreInfo(Core op) {
@@ -770,6 +771,7 @@ llvm::FunctionCallee declare(llvm::Module &M, const CoreSpec &s) {
   case Core::Pop: ret = i32; break;
   case Core::InvertBegin:
   case Core::InvertEnd: break;
+  case Core::Cell: ret = h; a.append({h, llvm::Type::getInt64Ty(C)}); break;   // (m, addr) -> h
   }
   return declareChecked(M, coreName(s), llvm::FunctionType::get(ret, a, false));
 }

@@ -81,6 +81,7 @@ public:
     railStates();
     uncOperands();
     memoryRails();
+    cellHandles();
   }
 
 private:
@@ -789,9 +790,16 @@ private:
     if (const Function *G = CB->getCalledFunction(); G && G->getName() == "__cq_alloc")
       return true;
     const Sig &S = Sigs.get(*CB);
-    return S.kind == Kind::Core && S.core &&
-           (S.core->op == abi::Core::QramStore || S.core->op == abi::Core::QramSwap ||
-            S.core->op == abi::Core::TapeEffect || S.core->op == abi::Core::TapeEffectW);
+    if (S.kind != Kind::Core || !S.core)
+      return false;
+    // cq-iyl1a: a gate writing a cell handle (BACKEND_ABI §1.10) is rule 5's in-place form at a classical address.
+    for (unsigned i = 0, e = std::min<unsigned>(CB->arg_size(), S.roles.size()); i < e; ++i)
+      if (S.roles[i] == Role::Write || S.roles[i] == Role::Rotate)
+        if (auto *C = dyn_cast<CallBase>(CB->getArgOperand(i)); C && Sigs.get(*C).core &&
+                                                                 Sigs.get(*C).core->op == abi::Core::Cell)
+          return true;
+    return S.core->op == abi::Core::QramStore || S.core->op == abi::Core::QramSwap ||
+           S.core->op == abi::Core::TapeEffect || S.core->op == abi::Core::TapeEffectW;
   }
 
   // A change on EVERY path from A to B within A's block (the one reading a must-check needs).
@@ -834,6 +842,50 @@ private:
           if (freed || unc)
             report("kept-rail-released", "the value or control rail of a kept store released after it (rule 5)", *UC);
         }
+    }
+  }
+
+  // ---- cell-handle-misuse (BACKEND_ABI §1.10, Cell handle; cq-iyl1a) ----
+  // A cqrt_cell_<W> result, through phi/select/freeze, is never freed, never an operand of a bus access, a tape or abort
+  // entry, and never the result slot of an _unc (the push/pop stack is not followed: a check fires only when certain).
+  void cellHandles() {
+    for (const Instruction &I : instructions(F)) {
+      const Sig *S = sigOf(I);
+      if (!S || S->kind != Kind::Core || !S->core || S->core->op != abi::Core::Cell)
+        continue;
+      SmallVector<const Value *, 8> work{&I};
+      SmallPtrSet<const Value *, 8> seen{&I};
+      while (!work.empty()) {
+        const Value *V = work.pop_back_val();
+        for (const Use &U : V->uses()) {
+          const User *Us = U.getUser();
+          if (isa<PHINode>(Us) || isa<SelectInst>(Us) || isa<FreezeInst>(Us)) {
+            if (seen.insert(Us).second)
+              work.push_back(Us);
+            continue;
+          }
+          auto *CB = dyn_cast<CallBase>(Us);
+          const Sig *US = CB ? sigOf(*CB) : nullptr;
+          if (!US || !CB->isArgOperand(&U))
+            continue;
+          unsigned k = CB->getArgOperandNo(&U);
+          bool bad = k < US->roles.size() && (US->roles[k] == Role::Free || US->roles[k] == Role::UncOut);
+          if (US->kind == Kind::Core && US->core) {
+            switch (US->core->op) {
+            case abi::Core::QramAlloc: case abi::Core::QramStore: case abi::Core::QramLoad: case abi::Core::QramSwap:
+            case abi::Core::TapeAlloc: case abi::Core::TapeFmt: case abi::Core::TapeEffect: case abi::Core::TapeEffectW:
+            case abi::Core::TapeWrite: case abi::Core::TapeWriteLit: case abi::Core::AbortI1: case abi::Core::Cell:
+              bad = true;
+              break;
+            default:
+              break;
+            }
+          }
+          if (bad)
+            report("cell-handle-misuse", "a cell handle freed, or an operand of a bus access, tape or abort entry, or an "
+                                         "_unc's result slot (BACKEND_ABI §1.10)", *CB);
+        }
+      }
     }
   }
 

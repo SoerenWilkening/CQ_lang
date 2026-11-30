@@ -2105,11 +2105,12 @@ struct Uncompute::Impl {
   // control is 0 the select takes the other arm and every template on the copy is undone. The forward and each of its
   // un-copies are marked here and rewritten by relaxLoads once the module is built; one emission that does not qualify
   // keeps them all controlled.
-  static bool controlledHlLoad(const CallInst *fwd) {
+  static bool hlLoad(const CallInst *fwd, bool ctl) {
     const Function *F = fwd->getCalledFunction();
     std::optional<abi::CoreSpec> s = F ? abi::parseCore(F->getName()) : std::nullopt;
-    return s && s->op == abi::Core::QramLoad && s->ctl && s->hl && !s->unc;
+    return s && s->op == abi::Core::QramLoad && s->hl && !s->unc && (!ctl || s->ctl);
   }
+  static bool controlledHlLoad(const CallInst *fwd) { return hlLoad(fwd, true); }
   bool readersOnlyMerge(CallInst *fwd) const {
     if (!controlledHlLoad(fwd))
       return false;
@@ -2142,8 +2143,10 @@ struct Uncompute::Impl {
     }
     return true;
   }
+  // Rule 20 (owner 2026-11-30, cq-iyl1a): an uncontrolled _hl load copy un-copied here and freed is marked the same way;
+  // relaxLoads makes it, and a controlled one that qualifies, the cell handle where every reader reads it.
   void noteRelax(CallInst *fwd, CallInst *unc, bool ok) {
-    if (!controlledHlLoad(fwd))
+    if (!hlLoad(fwd, false))
       return;
     LLVMContext &C = fwd->getContext();
     MDNode *n = fwd->getMetadata("cq.relax");
@@ -2368,7 +2371,7 @@ struct Uncompute::Impl {
         case RecKind::BusLoad: {
           CallInst *u = trackLike(B.CreateCall(uncOf(fwd, true, B), argsOf(fwd, fwd)), fwd);
           noteRelax(fwd, u, recs.size() == 1 && !overtakenAt(fwd, B.GetInsertBlock(), B.GetInsertPoint()) &&
-                                readersOnlyMerge(fwd));
+                                (!controlledHlLoad(fwd) || readersOnlyMerge(fwd)));
           break;
         }
         case RecKind::Involution:
@@ -5358,6 +5361,60 @@ void Uncompute::emitMirror(unsigned s, IRBuilder<> &B) {
 } // namespace cq
 
 namespace cq {
+namespace {
+// BACKEND_ABI §1.10 Cell handle: may the handle `v` of a load copy be the cell handle at use U? A read-only slot of a
+// template or core gate (a control, a source, an angle rail, a diagonal phase's rail), the stack, its own un-copy and
+// free (removed). Not a target of an in-place gate, a measurement, a bus, tape or effect operand, a call or a phi.
+bool cellReadOnly(const Use &U, const SmallPtrSetImpl<CallInst *> &uncs) {
+  auto *call = dyn_cast<CallInst>(U.getUser());
+  const Function *G = call ? call->getCalledFunction() : nullptr;
+  if (!G || !call->isArgOperand(&U))
+    return false;
+  unsigned k = call->getArgOperandNo(&U);
+  StringRef n = G->getName();
+  bool unc = false;
+  if (abi::parseTemplate(n, &unc))
+    return !unc || k > 0;
+  std::optional<abi::CoreSpec> s = abi::parseCore(n);
+  if (!s)
+    return false;
+  if (s->op == abi::Core::QramLoad && s->unc)
+    return k == 0 && uncs.count(call);
+  unsigned t = s->ctl ? 1 : 0;   // the first operand after the control
+  // A target written by the gate must not be another cell handle while this one is read (two names of one cell).
+  auto otherCellTarget = [&](unsigned j) {
+    auto *o = dyn_cast<CallInst>(call->getArgOperand(j));
+    std::optional<abi::CoreSpec> os =
+        o && o->getCalledFunction() ? abi::parseCore(o->getCalledFunction()->getName()) : std::nullopt;
+    return os && os->op == abi::Core::Cell;
+  };
+  // The control of a controlled gate (never of a bus access or a tape entry).
+  if (s->ctl && k == 0)
+    return s->op == abi::Core::RzQAngle ||
+           ((s->op == abi::Core::Ry || s->op == abi::Core::RyQAngle || s->op == abi::Core::Copy || s->op == abi::Core::Xorc) &&
+            !otherCellTarget(s->op == abi::Core::Copy ? 2 : 1));
+  switch (s->op) {
+  case abi::Core::Free:
+  case abi::Core::Push:
+  case abi::Core::RzI1:      // diagonal: the cell holds the copy's value
+  case abi::Core::RzQAngle:
+    return true;
+  case abi::Core::RyQAngle:
+    return k == t + 1 && !otherCellTarget(t);
+  case abi::Core::AndI1:
+  case abi::Core::OrI1:
+    return k < t + 2 && !otherCellTarget(t + 2);
+  case abi::Core::XorI1:
+  case abi::Core::Copy:
+  case abi::Core::Add:
+  case abi::Core::Sub:
+    return k == t && !otherCellTarget(t + 1);
+  default:
+    return false;
+  }
+}
+} // namespace
+
 void relaxLoads(Module &M) {
   for (Function &F : M) {
     // mark -> (forwards, un-copies), in program order
@@ -5375,6 +5432,41 @@ void relaxLoads(Module &M) {
       for (CallInst *c : uncs)
         c->setMetadata("cq.relax", nullptr);
       if (!ok)
+        continue;
+      // Rule 20 (owner 2026-11-30, cq-iyl1a): the copy is the cell handle when every reader of it (the forward's and each
+      // un-copy's handle, a popped one included) reads it only; no copy, no _unc, no free.
+      SmallPtrSet<CallInst *, 4> uncSet(uncs.begin(), uncs.end());
+      SmallVector<Value *, 4> hs{fwds[0]};
+      for (CallInst *u : uncs)
+        if (!is_contained(hs, u->getArgOperand(0)))
+          hs.push_back(u->getArgOperand(0));
+      if (all_of(hs, [&](Value *h) { return all_of(h->uses(), [&](const Use &U) { return cellReadOnly(U, uncSet); }); })) {
+        CallInst *fwd = fwds[0];
+        abi::CoreSpec s = *abi::parseCore(fwd->getCalledFunction()->getName());
+        unsigned n = fwd->arg_size();
+        CallInst *cell = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Cell, s.w}),
+                                          {fwd->getArgOperand(n - 2), fwd->getArgOperand(n - 1)}, "", fwd->getIterator());
+        cell->takeName(fwd);
+        SmallVector<CallInst *, 8> dead(uncs.begin(), uncs.end());
+        for (Value *h : hs)
+          for (User *u : h->users())
+            if (auto *fr = dyn_cast<CallInst>(u);
+                fr && fr->getCalledFunction() && fr->getCalledFunction()->getName() == "cqrt_free")
+              dead.push_back(fr);
+        for (CallInst *d : dead) {
+          Function *old = d->getCalledFunction();
+          d->eraseFromParent();
+          if (old->use_empty())
+            old->eraseFromParent();
+        }
+        Function *old = fwd->getCalledFunction();
+        fwd->replaceAllUsesWith(cell);
+        fwd->eraseFromParent();
+        if (old->use_empty())
+          old->eraseFromParent();
+        continue;
+      }
+      if (!abi::parseCore(fwds[0]->getCalledFunction()->getName())->ctl)
         continue;
       // forward (c, m, addr) -> (m, addr); un-copy (h, c, m, addr) -> (h, m, addr)
       auto rewrite = [&](CallInst *c, unsigned drop) {
@@ -5396,6 +5488,38 @@ void relaxLoads(Module &M) {
       for (CallInst *c : uncs)
         rewrite(c, 1);
       rewrite(fwds[0], 0);
+    }
+    // Rule 20 (cq-iyl1a): an uncontrolled _hl load copy whose only reader is its measurement, in the same block with
+    // nothing but templates between (no memory version change), is the measurement of the cell handle.
+    SmallVector<CallInst *, 4> measured;
+    for (Instruction &I : instructions(F)) {
+      auto *c = dyn_cast<CallInst>(&I);
+      std::optional<abi::CoreSpec> s =
+          c && c->getCalledFunction() ? abi::parseCore(c->getCalledFunction()->getName()) : std::nullopt;
+      if (!s || s->op != abi::Core::QramLoad || !s->hl || s->ctl || s->unc || !c->hasOneUse())
+        continue;
+      auto *m = dyn_cast<CallInst>(c->user_back());
+      std::optional<abi::CoreSpec> ms =
+          m && m->getCalledFunction() ? abi::parseCore(m->getCalledFunction()->getName()) : std::nullopt;
+      if (!ms || ms->op != abi::Core::Measure || m->getParent() != c->getParent() || !c->comesBefore(m))
+        continue;
+      bool clear = true;
+      for (Instruction *x = c->getNextNode(); x != m && clear; x = x->getNextNode())
+        if (auto *xc = dyn_cast<CallBase>(x))
+          clear = xc->getCalledFunction() && xc->getCalledFunction()->getName().starts_with("cq_template_");
+      if (clear)
+        measured.push_back(c);
+    }
+    for (CallInst *c : measured) {
+      abi::CoreSpec s = *abi::parseCore(c->getCalledFunction()->getName());
+      CallInst *cell = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Cell, s.w}),
+                                        {c->getArgOperand(0), c->getArgOperand(1)}, "", c->getIterator());
+      cell->takeName(c);
+      Function *old = c->getCalledFunction();
+      c->replaceAllUsesWith(cell);
+      c->eraseFromParent();
+      if (old->use_empty())
+        old->eraseFromParent();
     }
   }
 }
