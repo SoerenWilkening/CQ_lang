@@ -52,6 +52,7 @@
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/Analysis/CallGraph.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -1124,8 +1125,17 @@ public:
           if (auto *St = dyn_cast<StoreInst>(V); St && St->getMetadata("cqo.cell"))
             return std::nullopt;
         }
+        // add, xor: an operand read after the end is not the one updated while the other qualifies (cq-unjzy; the pass's
+        // regionInPlace chooses the same): `b ^= a` as `xor a, b` with a read after the end updates b
+        auto readAfterEnd = [&](Value *y) {
+          return any_of(y->users(), [&](User *u) {
+            auto *U = dyn_cast<Instruction>(u);
+            return U && U != I && U != r.e && !r.body.count(U) && isPotentiallyReachable(r.e, U, nullptr, &DT, &LI);
+          });
+        };
+        for (unsigned pass = 0; pass < 2; ++pass)
         for (unsigned yi = 0; yi < (opc == Instruction::Sub ? 1u : 2u); ++yi) {
-          if (notImage.count({I, yi}))
+          if (notImage.count({I, yi}) || readAfterEnd(BO->getOperand(yi)) != (pass == 1))
             continue;
           int c = chainOf(BO->getOperand(yi), r, false);
           if (c == -1)
