@@ -1,6 +1,7 @@
 // Rule 20 Host-resident: an access whose pointer operand is, through getelementptrs with untainted indices only, a
 // host-resident object stays the plain LLVM instruction: a load in any scope, a store when no quantum predicate is in
 // scope at the access. Under a quantum predicate the load reads 0 where its range is not inside the object.
+#include "cq/Abi.h"
 #include "cq/Bus.h"
 #include "cq/Predicate.h"
 #include "llvm/IR/Constants.h"
@@ -34,10 +35,13 @@ void totalizeHostLoad(LoweringContext &ctx, const Instruction &orig, LoadInst &c
     size = B.CreateMul(B.CreateZExtOrTrunc(A->getArraySize(), I64),
                        ConstantInt::get(I64, DL.getTypeAllocSize(A->getAllocatedType()).getFixedValue()));
   else
-    return;   // rule 20 has no other host-resident object a load reaches
+    size = nullptr;   // rule 20 (d): argv/envp memory, whose extent the host knows
   Value *in;
   APInt off(64, 0);
-  if (p->stripAndAccumulateConstantOffsets(DL, off, /*AllowNonInbounds=*/true) == base && isa<ConstantInt>(size)) {
+  if (!size) {
+    in = B.CreateICmpNE(B.CreateCall(abi::declareHost(ctx.M, abi::Host::ArgvIn), {p, ConstantInt::get(I64, S)}),
+                        ConstantInt::get(Type::getInt32Ty(ctx.M.getContext()), 0), "cq.hostin");
+  } else if (p->stripAndAccumulateConstantOffsets(DL, off, /*AllowNonInbounds=*/true) == base && isa<ConstantInt>(size)) {
     uint64_t n = cast<ConstantInt>(size)->getZExtValue();
     if (n >= S && off.ule(n - S))
       return;   // constant and in range: the load as it is

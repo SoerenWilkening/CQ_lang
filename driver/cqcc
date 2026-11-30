@@ -130,7 +130,7 @@ HOST_SOURCE = ROOT / "bundle" / "host" / "cq_host.c"
 # The compiler's float templates (BACKEND_ABI §2.12): softfloat/build.sh lib [softfloat/cqsf_f80.roots] makes them.
 FLOAT_LIBS = [ROOT / "softfloat" / "build" / n for n in ("libqsoftfloat.a", "libqsoftfloat_f80.a")]
 HOST_SYMBOLS = {"__cq_mem", "__cq_alloc", "__cq_sig", "__cq_clone_register", "__cq_clone_resolve", "__cq_clone_count",
-                "__cq_clone_at", "__cq_object", "__cq_unbound", "__cq_pointer", "__cq_data"}
+                "__cq_clone_at", "__cq_object", "__cq_unbound", "__cq_pointer", "__cq_data", "__cq_argv_in"}
 
 VERBOSE = False
 
