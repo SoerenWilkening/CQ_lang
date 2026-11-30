@@ -267,6 +267,9 @@ struct Shared {
   // CR rule 17 (M2b): the header phis of rolled loops in an open region that a loop module bound to a register's rail for
   // every trip; regionInPlace gates their trip update under the trip's flag.
   llvm::DenseSet<const llvm::Value *> regionLoopPhis;
+  // CR rule 17 (cq-ng1no): `icmp ne y, z` (y a view of a register the loop module carries on its rail, z in {0, 1}) whose
+  // zext is the register's next value: the in-place gate copy_i1(z, R) (Views.cpp lowerNarrow); its zext binds nothing.
+  llvm::DenseSet<const llvm::Value *> regionBoolXor;
   // §1.4: a table clone's K formal.
   llvm::Value *tableK = nullptr;
   // Rule 19: the controlled copies a _ctl clone measured: each is the value (a rail), never uncomputed.

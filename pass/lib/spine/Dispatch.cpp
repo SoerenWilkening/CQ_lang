@@ -226,7 +226,8 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
   SmallPtrSet<const Value *, 4> keepRails;
   auto wideView = [&](const Instruction *I) -> Value * {
     auto it = sh.views.find(I);
-    return isa<PHINode>(I) && it != sh.views.end() && !it->second.cell ? it->second.rail : nullptr;
+    // cq-ng1no: also a register's next value that is a zext view of its rail (a bool xor in a rolled loop).
+    return (isa<PHINode>(I) || isa<ZExtInst>(I)) && it != sh.views.end() && !it->second.cell ? it->second.rail : nullptr;
   };
   std::function<void(const Value *)> operandsOf = [&](const Value *V) {
     auto *I = dyn_cast<Instruction>(V);
