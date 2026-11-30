@@ -990,11 +990,31 @@ public:
           InvCell cell;
           cell.active.assign(KI.N + 1, 0);
           Value *ptr = St->getPointerOperand(), *v = St->getValueOperand();
+          // The cell's old value: its load (through a trunc, rule 5 Width casts), or the value a store of the same
+          // pointer wrote (Readers: y forwarded); __cqo_rcell checks at run time that it is the cell's.
           auto isOld = [&](Value *x) {
-            auto *L = dyn_cast<LoadInst>(x);
-            return L && L->getPointerOperand() == ptr;
+            if (auto *T = dyn_cast<TruncInst>(x))
+              x = T->getOperand(0);
+            if (auto *L = dyn_cast<LoadInst>(x); L && L->getPointerOperand() == ptr)
+              return true;
+            for (User *u : x->users()) {
+              Value *w = u;
+              if (isa<ZExtInst>(u) && u->hasOneUse())
+                w = *u->user_begin();
+              if (auto *S2 = dyn_cast<StoreInst>(w); S2 && S2 != St && S2->getPointerOperand() == ptr &&
+                                                     S2->getValueOperand() == (w == u ? x : u))
+                return true;
+            }
+            return false;
           };
           auto arith = [&](Value *x, Value *&o) -> int {
+            if (auto *Z = dyn_cast<ZExtInst>(x))   // rule 5 Width casts: the update at the narrow width
+              x = Z->getOperand(0);
+            // `zext (icmp ne y, z)` of a _Bool cell, z in {0, 1}: the step xor_i1 (rule 5 Width casts)
+            if (auto *Cmp = dyn_cast<ICmpInst>(x); Cmp && Cmp->getPredicate() == CmpInst::ICMP_NE)
+              for (unsigned i = 0; i < 2; ++i)
+                if (isOld(Cmp->getOperand(i)))
+                  return o = Cmp->getOperand(1 - i), RK_Xor;
             auto *BO = dyn_cast<BinaryOperator>(x);
             if (!BO)
               return -1;
