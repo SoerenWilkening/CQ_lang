@@ -2669,17 +2669,29 @@ struct Uncompute::Impl {
             for (RailId x : leaves(x0))
               if (!is_contained(src, x) && resolvable(x) && !done(x, c))
                 src.push_back(x);
+        SmallVector<Instruction *, 8> own = anchors(g);
+        llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
+        auto hoist = [&](Instruction *e) { return hoistOffCycle(e); };
         SmallVector<Instruction *, 4> gates;
         bool anyWrite = false;
         for (RailId x : src)
           for (auto [e, kind] : barriers(x)) {
             if (kind == Bar::Write)
               anyWrite = true;
-            else if (def && e->getParent() && after(e, def) && !is_contained(gates, e))
-              gates.push_back(e);
+            else if (def && e->getParent() && after(e, def))
+              if (Instruction *h = hoist(e); h && !is_contained(gates, h))
+                gates.push_back(h);
           }
-        SmallVector<Instruction *, 8> own = anchors(g);
-        llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
+        // cq-oub66 (CR rule 5 Memory, sentence 1): a load copy among the sources is freed only before the next memory
+        // version change after g's last use (a cell it copied may be rotated there, through a clone call too): that
+        // change is a gate like a non-diagonal one.
+        for (RailId x : src)
+          if (rails[x].creator != kNone && info[rails[x].creator].kind == RecKind::BusLoad)
+            for (Instruction *v : versions)
+              if (def && v->getParent() && after(v, def))
+                if (Instruction *h = hoist(v); h && !is_contained(gates, h) &&
+                                               none_of(own, [&](Instruction *a) { return a == h || after(a, h); }))
+                  gates.push_back(h);
         SmallVector<RailId, 4> rds = readersOf(g);
         for (Instruction *e : gates) {
           BasicBlock *Eb = e->getParent();
@@ -3216,6 +3228,20 @@ struct Uncompute::Impl {
       if (reaches(s, b))
         return true;
     return false;
+  }
+
+  // cq-oub66 (CR rule 5 scheduling invariant): a gate on a cycle (a later loop's trip) is met at the end of the nearest
+  // block that dominates it and lies on no cycle (the loop's preheader), so an item placed there runs once, before the
+  // loop. e itself when its block is on no cycle; nullptr when no such block exists.
+  static Instruction *hoistOffCycle(Instruction *e) {
+    BasicBlock *Eb = e->getParent();
+    if (!onCycle(Eb))
+      return e;
+    BasicBlock *H = nullptr;
+    for (BasicBlock &b : *Eb->getParent())
+      if (&b != Eb && b.getTerminator() && !onCycle(&b) && dominates(&b, Eb) && (!H || dominates(H, &b)))
+        H = &b;
+    return H ? H->getTerminator() : nullptr;
   }
 
   // cq-ut4k, cq-lshe (CR rules 5, 8, 9, §0): an item placed at a return under a run flag (placeAt) runs
@@ -3892,6 +3918,39 @@ struct Uncompute::Impl {
         if (reaches(a->getParent(), Rb))
           rel.push_back(a);
       pos = afterLatest(Rb, rel, g);
+      // cq-oub66 (CR rule 5 scheduling invariant; Memory, sentence 1): the first gate after the loop on a rail the item
+      // reads (or on an exit rail), or the first memory version change after it when the trips loaded from the bus, that
+      // follows every use of the exit rails and every reader's item: the item runs right before it (before its loop, when
+      // it lies in one), so the rails it undoes are clean there. No flush placed it earlier: a quantum branch's region
+      // was still open where its readers ended.
+      SmallVector<Instruction *, 8> gates;
+      auto addGate = [&](Instruction *e) {
+        if (!e->getParent() || !afterRegion(d, e->getParent()))
+          return;
+        if (Instruction *h = hoistOffCycle(e); h && !is_contained(gates, h) && afterRegion(d, h->getParent()))
+          gates.push_back(h);
+      };
+      for (RailId x0 : d.reads)
+        for (RailId x : leaves(x0))
+          for (Instruction *e : rails[x].hits)
+            addGate(e);
+      for (RailId x : d.exits)
+        for (Instruction *e : rails[x].hits)
+          addGate(e);
+      bool loads = false;
+      for (unsigned i = 0; i < records.size() && !loads; ++i)
+        loads = info[i].kind == RecKind::BusLoad && rails[info[i].item].ownedBy == r.deferred;
+      if (loads)
+        for (Instruction *v : versions)
+          addGate(v);
+      for (Instruction *e : gates) {
+        if (any_of(gates, [&](Instruction *e2) { return e2 != e && after(e, e2); }) ||
+            any_of(as, [&](Instruction *a) { return a == e || after(a, e); }) || !reaches(e->getParent(), Rb) ||
+            !deferredLocalReady(g, e, true))
+          continue;
+        pos = {e->getParent(), e};
+        break;
+      }
     } else {
       // Rule 14: a loop in a scope being mirrored (a loop of a classical exit's arm): its reverse runs here, after the
       // scope's readers of its exit rails and before the rails its seed reads.
