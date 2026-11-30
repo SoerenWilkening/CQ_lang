@@ -108,6 +108,17 @@ int kf_mem(unsigned char *p, unsigned char *q) {
     return cq_measure(c);
 }
 
+/* h: a, with the cell holding 9 before R: only the slot R filled puts it back (the negative tests of run_eff_keep.py
+ * MUTANTS: an inverse store on a fresh slot, or run forward, leaves 0 or 5). */
+int kh_init(void) {
+    bool c = 0;
+    cq_theta(&c, M_PI / 2);
+    cell = 9;
+    DO_UNDO(10, redo_store(c));
+    cq_theta(&c, -M_PI / 2);
+    return cq_measure(c);
+}
+
 /* cq-ys54x (owed, FAILS): a loading callee's result read after a memory version change. Rule 18 keeps the result (its
  * twin cannot run after the change), a non-tape rail the adjoint run does not clean. */
 __attribute__((noinline)) unsigned char get(unsigned k) { return arr[k & 3] + 1; }

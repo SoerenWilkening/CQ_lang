@@ -1946,6 +1946,67 @@ unsigned kguess(unsigned a0, double ta, unsigned b0, double tb, unsigned m) {
         self.assertEqual([(l["n"], l["capped"]) for l in r.loops], [(2, False)], r.loops)
 
 
+class TapeRegions(unittest.TestCase):
+    """cq-4xyix (CR rule 5 Tape region, rule 17 Memory): inside cq_tape_begin(id)/cq_tape_end() a store is the gate
+    `slot <-> cells; cells ^= v` on tape id's slot, forward too, and inside a cq_invert region no flush point but an update
+    the region reverses (cqo_rt.c "tape regions", OracleInstr.cpp flushSites)."""
+
+    SRC = """
+unsigned char cell, two[2];
+/* R then cq_invert(R) on one tape: the cell is back at init */
+unsigned undo(unsigned char init, unsigned char v0, double t) {
+    unsigned char v = v0; cq_theta(&v, t);
+    cell = init;
+    cq_tape_begin(1); cell = v; cq_tape_end();
+    cq_invert_begin(); cq_tape_begin(1); cell = v; cq_tape_end(); cq_invert_end();
+    return cell;
+}
+/* R twice forward on one tape: the second run meets the slot the first left (init), cell = init ^ v */
+unsigned twice(unsigned char init, unsigned char v0, double t) {
+    unsigned char v = v0; cq_theta(&v, t);
+    cell = init;
+    cq_tape_begin(1); cell = v; cq_tape_end();
+    cq_tape_begin(1); cell = v; cq_tape_end();
+    return cell;
+}
+/* a memset's byte stores on the tape, then its undo */
+unsigned mem(unsigned char init, unsigned char v0, double t) {
+    unsigned char v = v0; cq_theta(&v, t);
+    two[0] = init; two[1] = init + 1;
+    cq_tape_begin(2); __builtin_memset(two, v, 2); cq_tape_end();
+    cq_invert_begin(); cq_tape_begin(2); __builtin_memset(two, v, 2); cq_tape_end(); cq_invert_end();
+    return two[0] | two[1] << 8;
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.o1 = compile_c("tape", cls.SRC)
+        cls.sp = spec("tape", "unsigned undo(unsigned char,unsigned char,double);"
+                              "unsigned twice(unsigned char,unsigned char,double);"
+                              "unsigned mem(unsigned char,unsigned char,double)",
+                      [(f, ["unsigned char", "unsigned char", "double"]) for f in ("undo", "twice", "mem")])
+
+    def run1(self, call, init, v):
+        r = oracle.run_samples(self.o1, self.sp, [{"call": call, "args": ["0x%02x" % init, "0x%02x" % v, HALF]}])[0]
+        self.assertFalse(r.failed, (r.reason, r.notes))
+        return int(next(e["v"] for e in r.events if e["ev"] == "ret"), 16), r
+
+    def test_undo(self):
+        for init, v in [(0, 5), (0x3C, 0xA1), (7, 7)]:
+            got, r = self.run1(0, init, v)
+            self.assertEqual(got, init, (init, v))
+            # the store in the inverted tape region is no flush point
+            self.assertFalse(any(e["ev"] == "flush" for e in r.events), r.events)
+
+    def test_second_forward_run(self):
+        for init, v in [(0, 5), (0x3C, 0xA1)]:
+            self.assertEqual(self.run1(1, init, v)[0], init ^ v, (init, v))
+
+    def test_memset_undo(self):
+        self.assertEqual(self.run1(2, 0x10, 0x99)[0], 0x10 | 0x11 << 8)
+
+
 class LoopRemeasure(unittest.TestCase):
     """cq-1zt6z (CR rule 2, "Collapse is static"): a cq_measure in a classically bounded loop of a value the loop's entry
     reaches unmeasured is a measurement in every trip (the pass measures a copy each trip), never a re-read of the earlier

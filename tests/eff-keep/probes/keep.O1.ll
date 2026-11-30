@@ -369,6 +369,30 @@ define range(i32 0, 2) i32 @kf_mem(ptr noundef %0, ptr noundef %1) local_unnamed
   ret i32 %12
 }
 
+; Function Attrs: nounwind ssp uwtable
+define range(i32 0, 2) i32 @kh_init() local_unnamed_addr #2 {
+  %1 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext false, double noundef 0x3FF921FB54442D18) #9
+  store i8 9, ptr @cell, align 1, !tbaa !6
+  tail call void @__cq_tape_begin(i32 noundef 10) #10
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !67
+  tail call void @redo_store(i1 noundef zeroext %1)
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !68
+  tail call void @__cq_tape_end() #10
+  tail call void @__cq_invert_begin() #10
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !69
+  tail call void @__cq_tape_begin(i32 noundef 10) #10
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !70
+  tail call void @redo_store(i1 noundef zeroext %1)
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !71
+  tail call void @__cq_tape_end() #10
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !72
+  tail call void @__cq_invert_end() #10
+  %2 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %1, double noundef 0xBFF921FB54442D18) #9
+  %3 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %2) #11
+  %4 = zext i1 %3 to i32
+  ret i32 %4
+}
+
 ; Function Attrs: mustprogress nofree noinline norecurse nosync nounwind ssp willreturn memory(read, argmem: none, inaccessiblemem: none) uwtable
 define zeroext i8 @get(i32 noundef %0) local_unnamed_addr #6 {
   %2 = and i32 %0, 3
@@ -391,22 +415,22 @@ define range(i32 0, 2) i32 @kg_result() local_unnamed_addr #2 {
   %1 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext false, double noundef 1.000000e+00) #9
   %2 = select i1 %1, i32 2, i32 1
   tail call void @__cq_tape_begin(i32 noundef 9) #10
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !67
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !73
   %3 = tail call zeroext i8 @get(i32 noundef %2)
   tail call void @mov()
   store i8 %3, ptr getelementptr inbounds (i8, ptr @arr, i64 3), align 1, !tbaa !6
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !68
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !74
   tail call void @__cq_tape_end() #10
   tail call void @__cq_invert_begin() #10
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !69
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !75
   tail call void @__cq_tape_begin(i32 noundef 9) #10
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !70
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !76
   %4 = tail call zeroext i8 @get(i32 noundef %2)
   tail call void @mov()
   store i8 %4, ptr getelementptr inbounds (i8, ptr @arr, i64 3), align 1, !tbaa !6
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !71
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !77
   tail call void @__cq_tape_end() #10
-  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !72
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #11, !srcloc !78
   tail call void @__cq_invert_end() #10
   %5 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %1, double noundef -1.000000e+00) #9
   %6 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %5) #11
@@ -445,67 +469,73 @@ attributes #11 = { nounwind }
 !6 = !{!7, !7, i64 0}
 !7 = !{!"omnipotent char", !8, i64 0}
 !8 = !{!"Simple C/C++ TBAA"}
-!9 = !{i64 2148533445}
-!10 = !{i64 2148533503}
-!11 = !{i64 2148533597}
-!12 = !{i64 2148533674}
-!13 = !{i64 2148533732}
-!14 = !{i64 2148533805}
-!15 = !{i64 2148537260}
-!16 = !{i64 2148537318}
-!17 = !{i64 2148537412}
-!18 = !{i64 2148537489}
-!19 = !{i64 2148537547}
-!20 = !{i64 2148537620}
-!21 = !{i64 2148541139}
-!22 = !{i64 2148541197}
-!23 = !{i64 2148541291}
-!24 = !{i64 2148541368}
-!25 = !{i64 2148541426}
-!26 = !{i64 2148541499}
-!27 = !{i64 2148544861}
-!28 = !{i64 2148544919}
-!29 = !{i64 2148545013}
-!30 = !{i64 2148545090}
-!31 = !{i64 2148545148}
-!32 = !{i64 2148545221}
-!33 = !{i64 2148548629}
-!34 = !{i64 2148548687}
-!35 = !{i64 2148548781}
-!36 = !{i64 2148548858}
-!37 = !{i64 2148548916}
-!38 = !{i64 2148548989}
-!39 = !{i64 2148552287}
-!40 = !{i64 2148552345}
-!41 = !{i64 2148552439}
-!42 = !{i64 2148552516}
-!43 = !{i64 2148552574}
-!44 = !{i64 2148552647}
-!45 = !{i64 2148556156}
-!46 = !{i64 2148556214}
-!47 = !{i64 2148556308}
-!48 = !{i64 2148556385}
+!9 = !{i64 2148533812}
+!10 = !{i64 2148533870}
+!11 = !{i64 2148533964}
+!12 = !{i64 2148534041}
+!13 = !{i64 2148534099}
+!14 = !{i64 2148534172}
+!15 = !{i64 2148537627}
+!16 = !{i64 2148537685}
+!17 = !{i64 2148537779}
+!18 = !{i64 2148537856}
+!19 = !{i64 2148537914}
+!20 = !{i64 2148537987}
+!21 = !{i64 2148541506}
+!22 = !{i64 2148541564}
+!23 = !{i64 2148541658}
+!24 = !{i64 2148541735}
+!25 = !{i64 2148541793}
+!26 = !{i64 2148541866}
+!27 = !{i64 2148545228}
+!28 = !{i64 2148545286}
+!29 = !{i64 2148545380}
+!30 = !{i64 2148545457}
+!31 = !{i64 2148545515}
+!32 = !{i64 2148545588}
+!33 = !{i64 2148548996}
+!34 = !{i64 2148549054}
+!35 = !{i64 2148549148}
+!36 = !{i64 2148549225}
+!37 = !{i64 2148549283}
+!38 = !{i64 2148549356}
+!39 = !{i64 2148552654}
+!40 = !{i64 2148552712}
+!41 = !{i64 2148552806}
+!42 = !{i64 2148552883}
+!43 = !{i64 2148552941}
+!44 = !{i64 2148553014}
+!45 = !{i64 2148556523}
+!46 = !{i64 2148556581}
+!47 = !{i64 2148556675}
+!48 = !{i64 2148556752}
 !49 = distinct !{!49, !50, !51}
 !50 = !{!"llvm.loop.mustprogress"}
 !51 = !{!"llvm.loop.unroll.disable"}
-!52 = !{i64 2148556443}
-!53 = !{i64 2148556516}
+!52 = !{i64 2148556810}
+!53 = !{i64 2148556883}
 !54 = distinct !{!54, !50, !51}
-!55 = !{i64 2148559824}
-!56 = !{i64 2148559882}
-!57 = !{i64 2148559976}
-!58 = !{i64 2148560053}
-!59 = !{i64 2148560111}
-!60 = !{i64 2148560184}
-!61 = !{i64 2148564102}
-!62 = !{i64 2148564160}
-!63 = !{i64 2148564254}
-!64 = !{i64 2148564331}
-!65 = !{i64 2148564389}
-!66 = !{i64 2148564462}
-!67 = !{i64 2148567838}
-!68 = !{i64 2148567896}
-!69 = !{i64 2148567990}
-!70 = !{i64 2148568067}
-!71 = !{i64 2148568125}
-!72 = !{i64 2148568198}
+!55 = !{i64 2148560191}
+!56 = !{i64 2148560249}
+!57 = !{i64 2148560343}
+!58 = !{i64 2148560420}
+!59 = !{i64 2148560478}
+!60 = !{i64 2148560551}
+!61 = !{i64 2148564469}
+!62 = !{i64 2148564527}
+!63 = !{i64 2148564621}
+!64 = !{i64 2148564698}
+!65 = !{i64 2148564756}
+!66 = !{i64 2148564829}
+!67 = !{i64 2148568213}
+!68 = !{i64 2148568272}
+!69 = !{i64 2148568366}
+!70 = !{i64 2148568443}
+!71 = !{i64 2148568502}
+!72 = !{i64 2148568575}
+!73 = !{i64 2148572028}
+!74 = !{i64 2148572086}
+!75 = !{i64 2148572180}
+!76 = !{i64 2148572257}
+!77 = !{i64 2148572315}
+!78 = !{i64 2148572388}

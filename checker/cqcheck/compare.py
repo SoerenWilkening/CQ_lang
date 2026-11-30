@@ -142,7 +142,9 @@ record self-contained; values are hex bit patterns or ints):
   list, missing = []. One record per activation (act: its identity over the samples, the call sites leading
   to it and the how-many-th there, cqo_rt.c next_act; no order) of a quantum-exit loop or quantum-depth recursion
   that the C program begins:
-    {"loop": id, "act": int, "n": int, "capped": bool, "cut": int, "mcut": int}
+    {"loop": id, "act": int, "n": int, "capped": bool, "cut": int, "mcut": int[, "tape": true]}
+  ("tape": the activation ran inside a tape region, whose a_K is a tape rail, cq-4xyix: the a_K rule below asks no
+  rail of its own for it; the cut is applied as for any record)
   loop is the T1 loop id "<fn>:<header>" (a recursion is "<fn>:recursion", cq-arch T2; compare reads
   it as an opaque string). act is the 0-based ordinal of this activation among the activations of
   the same loop in the sample, in execution order (a loop nested in a K-loop is entered once per
@@ -1862,7 +1864,9 @@ def _check_ak(o_runs: List[RunResult], c_runs: List[RunResult], ended: Sequence[
     1 where capped, 0 where it is known to have at most K trips (module docstring)."""
     caps = [_cap(rr) for rr in c_runs]
     recs = [{(r["loop"], r["act"]): r["capped"] for r in _loops(rr)} for rr in c_runs]
-    keys = sorted({k for rec in recs for k, c in rec.items() if c})
+    # an activation in a tape region keeps its a_K on the tape (CR rule 5 Tape region): a tape_keep rail, no rail of its own
+    tape = {(r["loop"], r["act"]) for rr in c_runs for r in _loops(rr) if r.get("tape") is True}
+    keys = sorted({k for rec in recs for k, c in rec.items() if c} - tape)
     if not keys:
         return []
     want: Dict[Tuple, List[Optional[int]]] = {}

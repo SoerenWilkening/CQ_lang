@@ -799,15 +799,48 @@ public:
         for (const Value *o : cast<Instruction>(v)->operands())
           work.push_back(o);
     }
-    // y forwarded from the preceding store of the same pointer in the block
-    for (const Instruction *J = St->getPrevNode(); J; J = J->getPrevNode())
+    // y forwarded from the preceding store of the same pointer in the block, not across a cq_invert or tape region marker
+    // or CQ.h's asm fence around one (cq-4xyix: `*p = v` in R and again in cq_invert(R) is no update)
+    for (const Instruction *J = St->getPrevNode(); J; J = J->getPrevNode()) {
+      if (auto *CB = dyn_cast<CallBase>(J)) {
+        const Function *G = CB->getCalledFunction();
+        if (CB->isInlineAsm() || CB->getOperandBundle("cqo.tape") ||
+            (G && G->getName().starts_with("__cq_invert_")))
+          return false;
+      }
       if (auto *S2 = dyn_cast<StoreInst>(J); S2 && S2->getPointerOperand() == p)
         return seen.count(S2->getValueOperand()) != 0;
+    }
     return false;
+  }
+  // A flush point that is a store (a bus store or a memory intrinsic's byte stores): inside a tape region (CR rule 5 Tape
+  // region) it is the gate `slot <-> cells; cells ^= v` on the tape and no flush point (rule 17 Memory). Each gets a tape
+  // site (metadata cqo.tape, memory() calls __cqo_tsite before it; cqo_rt.c "tape regions").
+  // shortcut: an atomic stays a flush point and no tape store inside a tape region; upgrade with the first program that
+  // has one there.
+  static bool storeFlush(const Instruction &I) { return isa<StoreInst>(I) || isa<MemIntrinsic>(I); }
+  DenseSet<const Function *> effReach;   // the functions that reach a flush point other than a store
+  bool effTaken = false;
+  bool hasTape = false;                  // the module has tape regions (run(): their markers)
+  void closeReach(DenseSet<const Function *> &reach, bool &taken) {
+    for (bool changed = true; changed;) {
+      changed = false;
+      if (!taken)
+        for (Function &F : M)
+          if (F.hasAddressTaken() && reach.count(&F))
+            taken = changed = true;
+      for (Function &F : M)
+        if (!F.isDeclaration() && !isDriverFn(F) && !reach.count(&F))
+          for (Instruction &I : instructions(F))
+            if (auto *CB = dyn_cast<CallBase>(&I); CB && calleeIn(*CB, reach, taken)) {
+              reach.insert(&F), changed = true;
+              break;
+            }
+    }
   }
   void flushSites() {
     Function *beg = M.getFunction("__cq_invert_begin");
-    if (!Taint || !beg || beg->use_empty())
+    if (!Taint || ((!beg || beg->use_empty()) && !hasTape))
       return;
     const cq::TaintInfo &T = *Taint;
     for (const cq::Specialization &S : T.specializations()) {
@@ -828,22 +861,18 @@ public:
           flushPts.insert(&I);
       }
     }
-    for (const Instruction *I : flushPts)
-      flushReach.insert(I->getFunction());
-    for (bool changed = true; changed;) {
-      changed = false;
-      if (!flushTaken)
-        for (Function &F : M)
-          if (F.hasAddressTaken() && flushReach.count(&F))
-            flushTaken = changed = true;
-      for (Function &F : M)
-        if (!F.isDeclaration() && !isDriverFn(F) && !flushReach.count(&F))
-          for (Instruction &I : instructions(F))
-            if (auto *CB = dyn_cast<CallBase>(&I); CB && calleeFlushes(*CB)) {
-              flushReach.insert(&F), changed = true;
-              break;
-            }
-    }
+    unsigned site = 0;
+    for (Function &F : M)   // module order: the site ids are deterministic
+      for (Instruction &I : instructions(F))
+        if (flushPts.count(&I)) {
+          flushReach.insert(&F);
+          if (!storeFlush(I))
+            effReach.insert(&F);
+          else if (hasTape)
+            I.setMetadata("cqo.tape", MDNode::get(C, {ConstantAsMetadata::get(ConstantInt::get(I32, site++))}));
+        }
+    closeReach(flushReach, flushTaken);
+    closeReach(effReach, effTaken);
   }
   // ---------------------------------------------------------------- cq_invert regions: registers (CR rule 17, 2026-11-26)
   // A region reverses the in-place updates of the registers live at its begin; the reference of §6 (rule 17) holds F⁻¹(s) in
@@ -1656,12 +1685,14 @@ public:
     }
   }
 
-  bool calleeFlushes(const CallBase &CB) const {
+  static bool calleeIn(const CallBase &CB, const DenseSet<const Function *> &reach, bool taken) {
     if (CB.isInlineAsm())
       return false;
     const Function *G = CB.getCalledFunction();
-    return G ? flushReach.count(G) != 0 : flushTaken;
+    return G ? reach.count(G) != 0 : taken;
   }
+  bool calleeFlushes(const CallBase &CB) const { return calleeIn(CB, flushReach, flushTaken); }
+  bool calleeEffects(const CallBase &CB) const { return calleeIn(CB, effReach, effTaken); }
 
   struct Shadow {
     Instrumenter &In;
@@ -2045,54 +2076,55 @@ public:
       if (!In.flushReach.count(&F))
         return;
       FunctionCallee fl = h("__cqo_flush", In.Void, {I32});
-      DenseMap<const BasicBlock *, bool> has;
+      // has: bit 0 a flush point, bit 1 one other than a store (__cqo_flush's argument: bit 1 when every one is a store)
+      DenseMap<const BasicBlock *, unsigned> has;
       std::vector<Instruction *> pts;
       for (BasicBlock *BB : order) {
-        bool b = false;
+        unsigned b = 0;
         for (Instruction &I : *BB) {
           if (!orig.count(&I))
             continue;
           if (In.flushPts.count(&I))
-            pts.push_back(&I), b = true;
+            pts.push_back(&I), b |= storeFlush(I) ? 1 : 3;
           else if (auto *CB = dyn_cast<CallBase>(&I); CB && In.calleeFlushes(*CB))
-            b = true;
+            b |= In.calleeEffects(*CB) ? 3 : 1;
         }
         has[BB] = b;
       }
       for (Instruction *I : pts)
-        IRBuilder<>(I).CreateCall(fl, {ConstantInt::get(I32, 1)});
+        IRBuilder<>(I).CreateCall(fl, {ConstantInt::get(I32, storeFlush(*I) ? 3 : 1)});
       for (BasicBlock *BB : order) {
         Instruction *Tm = BB->getTerminator();
         if (!orig.count(Tm) || Tm->getNumSuccessors() < 2 || !(isa<BranchInst>(Tm) || isa<SwitchInst>(Tm)))
           continue;
         BasicBlock *J = PDT.getNode(BB) && PDT.getNode(BB)->getIDom() ? PDT.getNode(BB)->getIDom()->getBlock() : nullptr;
         unsigned K = Tm->getNumSuccessors();
-        std::vector<bool> arm(K, false);
+        std::vector<unsigned> arm(K, 0);
         bool any = false;
         for (unsigned k = 0; k < K; ++k) {
           SmallPtrSet<BasicBlock *, 32> seen;
           SmallVector<BasicBlock *, 16> w{Tm->getSuccessor(k)};
-          while (!w.empty() && !arm[k]) {
+          while (!w.empty() && arm[k] != 3) {
             BasicBlock *x = w.pop_back_val();
             if (x == J || !has.count(x) || !seen.insert(x).second)
               continue;
-            arm[k] = has[x];
+            arm[k] |= has[x];
             if (x != BB)
               for (BasicBlock *y : successors(x))
                 w.push_back(y);
           }
-          any |= arm[k];
+          any |= arm[k] != 0;
         }
         if (!any)
           continue;
         IRBuilder<> B(Tm);
         Value *cond = condOf(Tm);
-        // whether an arm other than the one taken holds a flush point
+        // whether an arm other than the one taken holds a flush point (bit 0), and bit 1 when all such are stores
         auto other = [&](unsigned k) -> Value * {
-          bool o = false;
+          unsigned o = 0;
           for (unsigned k2 = 0; k2 < K; ++k2)
-            o = o || (k2 != k && arm[k2]);
-          return B.getInt1(o);
+            o |= k2 != k ? arm[k2] : 0;
+          return B.getInt32((o & 1) | (o & 2 ? 0 : 2));
         };
         Value *sk;
         if (isa<BranchInst>(Tm)) {
@@ -2103,7 +2135,7 @@ public:
           for (auto &c : SI->cases())
             sk = B.CreateSelect(B.CreateICmpEQ(cond, c.getCaseValue()), other(c.getSuccessorIndex()), sk);
         }
-        B.CreateCall(fl, {B.CreateZExt(B.CreateAnd(sk, qDecided(B, cond, 0)), I32)});
+        B.CreateCall(fl, {B.CreateAnd(sk, B.CreateOr(B.CreateZExt(qDecided(B, cond, 0), I32), B.getInt32(2)))});
       }
     }
     // cq-xidq (CR rule 12: "Inside a `_ctl` clone or a callee reached from a quantum arm it is `rz_i1(pred, θ)`"; §6: a
@@ -3676,6 +3708,7 @@ public:
           unimplemented("scalable store", SI);
         IRBuilder<> SB(SI);
         AllocaInst *t = tmpFor(T);
+        tapeSite(SB, SI);
         StoreInst *ts = SB.CreateStore(SI->getValueOperand(), t);
         CallInst *sc = SB.CreateCall(hook("__cqo_store", Void, {Ptr, I64, Ptr, Ptr}),
                                      {SI->getPointerOperand(), SB.getInt64(bytes(T)), t, base(SI->getPointerOperand())});
@@ -3769,6 +3802,12 @@ public:
     return off ? off + 8 : 0;
   }
 
+  // flushSites' tape site of a store: the runtime's next store is it (cqo_rt.c __cqo_tsite)
+  void tapeSite(IRBuilder<> &B, Instruction *I) {
+    if (MDNode *md = I->getMetadata("cqo.tape"))
+      B.CreateCall(hook("__cqo_tsite", Void, {I32}),
+                   {cast<ConstantAsMetadata>(md->getOperand(0))->getValue()});
+  }
   void memoryCall(CallBase *CB) {
     if (CB->getFunctionType()->isVarArg() && !isa<IntrinsicInst>(CB)) {
       IRBuilder<> B(CB);
@@ -3776,6 +3815,7 @@ public:
     }
     if (auto *MI = dyn_cast<MemIntrinsic>(CB)) {
       IRBuilder<> B(CB);
+      tapeSite(B, MI);
       Value *n = B.CreateZExtOrTrunc(MI->getLength(), I64);
       if (auto *MS = dyn_cast<MemSetInst>(MI))
         B.CreateCall(hook("__cqo_imemset", Void, {Ptr, I8, I64, Ptr}),
@@ -4681,14 +4721,23 @@ public:
   }
 
   void run() {
-    // cq-4xyix (CR rule 5 Tape region, CQ.h cq_tape_begin/end): the markers are no-ops in the C program.
-    // shortcut: a store inside a tape region inside a cq_invert region stays a flush point here (forward), not the
-    // reversed gate (cells, slot) -> (v, cells) on the tape; upgrade with the first program that inverts such a store.
+    // cq-4xyix (CR rule 5 Tape region, CQ.h cq_tape_begin/end): the markers become the runtime's __cqo_tbegin(id) /
+    // __cqo_tend() (cqo_rt.c "tape regions"; flushSites makes the stores in them tape stores). Until memory() has run
+    // they stand as llvm.donothing calls carrying the id in a "cqo.tape" bundle, which no analysis of the program sees.
+    std::vector<CallInst *> tapeMarks;
     for (const char *n : {"__cq_tape_begin", "__cq_tape_end"})
       if (Function *G = M.getFunction(n))
         for (User *U : make_early_inc_range(G->users()))
-          if (auto *CB = dyn_cast<CallBase>(U); CB && CB->getCalledFunction() == G)
+          if (auto *CB = dyn_cast<CallBase>(U); CB && CB->getCalledFunction() == G) {
+            SmallVector<Value *, 1> id;
+            if (CB->arg_size())
+              id.push_back(CB->getArgOperand(0));
+            auto *D = CallInst::Create(Intrinsic::getDeclaration(&M, Intrinsic::donothing), {},
+                                       {OperandBundleDef("cqo.tape", id)}, "", CB);
+            tapeMarks.push_back(D);
             CB->eraseFromParent();
+          }
+    hasTape = !tapeMarks.empty();
     // The pass's own first step (rules 16, 22, 24), so taint answers for the program the pass lowers.
     if (callsCqSurface(M))
       cq::calls::canonicalizeLibCalls(M);
@@ -4746,6 +4795,15 @@ public:
         entryResults(*F);
     for (Function *F : defined)
       memory(*F);
+    for (CallInst *D : tapeMarks) {
+      IRBuilder<> B(D);
+      auto bundle = D->getOperandBundle("cqo.tape");
+      if (bundle && !bundle->Inputs.empty())
+        B.CreateCall(hook("__cqo_tbegin", Void, {I32}), {B.CreateSExtOrTrunc(bundle->Inputs[0], I32)});
+      else
+        B.CreateCall(hook("__cqo_tend", Void, {}), {});
+      D->eraseFromParent();
+    }
     replaceLibrary();
     for (Function *F : defined)
       notes(*F);
