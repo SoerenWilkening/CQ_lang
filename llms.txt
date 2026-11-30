@@ -13,6 +13,7 @@ Backend contract: spec/BACKEND_ABI.md. Worked programs: examples/grover/grover.c
     cq_phi(angle);          // multiply the amplitude of the current branch by e^(i*angle)
     r = cq_measure(x);      // measure x, return the classical outcome (same type as x)
     cq_invert_begin(); ...; cq_invert_end();   // the enclosed code runs as its adjoint
+    cq_tape_begin(id); ...; cq_tape_end();     // overwriting stores record on tape id; the adjoint run on it removes the records
     CQ_K(fn, k)             // file scope: loop cutoff for function fn
     CQ_K2(fn, bytes)        // file scope: byte bound for fn's allocations of quantum size
 

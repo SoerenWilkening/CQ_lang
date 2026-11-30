@@ -15,6 +15,10 @@ extern "C" {
 void cq_phi(double);
 __attribute__((noduplicate)) void __cq_invert_begin(void);
 __attribute__((noduplicate)) void __cq_invert_end(void);
+__attribute__((noduplicate)) void __cq_tape_begin(int id);
+__attribute__((noduplicate)) void __cq_tape_end(void);
 }
 #define cq_invert_begin() do { __cq_invert_begin(); __asm__ __volatile__("" ::: "memory"); } while (0)
 #define cq_invert_end()   do { __asm__ __volatile__("" ::: "memory"); __cq_invert_end(); } while (0)
+#define cq_tape_begin(id) do { __cq_tape_begin(id); __asm__ __volatile__("" ::: "memory"); } while (0)
+#define cq_tape_end()     do { __asm__ __volatile__("" ::: "memory"); __cq_tape_end(); } while (0)

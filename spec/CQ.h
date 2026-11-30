@@ -3,6 +3,8 @@
  *   cq_measure(x)         measures x; returns the classical outcome.
  *   cq_phi(angle)         multiplies the amplitude of the current branch by e^(i*angle).
  *   cq_invert_begin/end   the enclosed code is emitted as its adjoint.
+ *   cq_tape_begin(id)/end the stores of the enclosed code keep their records on the named tape `id`, the same
+ *                         rails on every run, so a later run of the code's adjoint on that tape removes them.
  * nomerge keeps clang from merging two cq_theta calls across a branch. */
 #ifndef CQ_H_
 #define CQ_H_
@@ -58,6 +60,8 @@ void cq_phi(double angle);
  * in the block every path reaches (CONSTRUCTION_RULES rule 17, 2026-11-02). */
 __attribute__((noduplicate)) void __cq_invert_begin(void);
 __attribute__((noduplicate)) void __cq_invert_end(void);
+__attribute__((noduplicate)) void __cq_tape_begin(int id);
+__attribute__((noduplicate)) void __cq_tape_end(void);
 
 #define cq_theta(px, angle) ((void)(*(px) = _Generic((px), \
     CQ_LDBL_THETA_                                         \
@@ -98,6 +102,8 @@ __attribute__((noduplicate)) void __cq_invert_end(void);
 /* The memory barriers keep the optimizer from moving code across the markers. */
 #define cq_invert_begin() do { __cq_invert_begin(); __asm__ __volatile__("" ::: "memory"); } while (0)
 #define cq_invert_end()   do { __asm__ __volatile__("" ::: "memory"); __cq_invert_end(); } while (0)
+#define cq_tape_begin(id) do { __cq_tape_begin(id); __asm__ __volatile__("" ::: "memory"); } while (0)
+#define cq_tape_end()     do { __asm__ __volatile__("" ::: "memory"); __cq_tape_end(); } while (0)
 
 /* Default loop cutoff of a function (CONSTRUCTION_RULES rule 14, rule 27). A lowered library ships a header of
  * these lines, e.g. CQ_K(sin, 53) CQ_K(fmod, 2046); a compiler flag for that function overrides it. */

@@ -209,6 +209,9 @@ tape_write_<W>[_controlled]([c,] t, h) -> h', tape_write_<W>_lit(t, lit)
 abort_i1(f)                       kept flag, measured at the end of the shot; a classical-valued 1 flag ends
                                   the shot at the call, which then does not return (rule 16)
 invert_begin(), invert_end()      the adjoint region of rule 17; nested pairs nest; no gate of their own
+keep_begin(id), keep_end()        the tape region of rule 5 on tape `id` (a classical i32); nested pairs nest; no gate
+keep_<W>() -> h                   the open tape region's next rail: allocated `|0⟩` on the tape's first run, the
+                                  same rail at the same position on every later run; never freed (rule 5)
 push(w), pop() -> w               compiler-internal classical i32 word stack, not a circuit primitive (a wider value
                                   is i32 words, low word first); popped by rule 14's reverse loops and by a
                                   table clone's twin (§1.4)
@@ -548,6 +551,29 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    are which-path copies of what the program stored or loaded; the scheduling invariant and
    rule 6 are promised for SSA values and for the in-place form only. §6 lists kept store
    rails, kept load copies and tape slots as kept by this rule.
+
+   **Tape region.** `cq_tape_begin(id)` / `cq_tape_end()` (`CQ.h`; `id` a classical `int`) are the
+   run-time primitives `keep_begin(id)` / `keep_end()` (§1.3), events of the host execution like
+   rule 17's markers; the code between them is what lies between the two calls in the IR the
+   compiler receives. Regions nest, and the innermost open one is the tape of an access. Tape `id`
+   is a list of rails that lives for the shot. The first run of a region on it allocates them;
+   every later run on it, forward or inside a `cq_invert` region, takes the same rails in the same
+   order, and none is freed. The backend aborts when a run takes a rail of another width than the
+   first run took at that position, or ends having taken a different number. Inside a tape region:
+   - *Store.* The store's slot is the tape's next rail, holding `|0⟩` or what an earlier run left.
+     The store is the gate `slot ↔ cells; cells ^= v` under its control and nothing else. Its
+     value rail and its control rail are not kept: each follows its producer (a template result is
+     uncomputed after its last reader, a load copy un-copied by sentence 1), the store counting as
+     a reader. A seed value rail is freed after the store.
+   - *Load.* A load copy that a memory version change overtakes is the tape's next rail
+     (`keep_<W>()`): the load XORs into it, the un-copy XORs into it again, and it stays. A load
+     copy that is freed is as outside.
+   - Every bus access under a quantum predicate is the `_controlled` form, rule 9's merge load
+     included.
+   - A kept `a_K` of a loop in the region (rule 14) is the tape's next rail, its chain XORed in.
+   A measured rail, a rotated load copy and a tape or abort rail of rule 16 are as outside. Outside
+   a tape region sentences 1 to 3 hold as written. The records of a run are then removed by the
+   adjoint run on the same tape (rule 17 *Memory*).
 
    **In-place form.** `y = load p; y_1 = g_1(y, …); …; y' = g_n(y_{n−1}, …); store y', p` on
    the same cell with no memory version change between the load and the store (or with
@@ -1193,7 +1219,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     inverse gate), and a load un-copied inside the region reverses into itself. This holds whatever
     the cell holds (rule 3 asks nothing about it): after a region that holds `g++` on a bus cell and
     no later flush point, the cell reads `g − 1`. An overwriting store is a kept store, a flush
-    point, and stays forward; an update of a host-resident object (rule 20) is classical code, no
+    point, and stays forward, except inside a tape region (rule 5): there it is no flush point but a
+    recorded gate, reversed like any other as `cells ^= v; slot ↔ cells` on the same slot, and the
+    load and un-copy of an overtaken copy reverse into themselves on the same tape rail. A run of
+    `R` on tape `id` and a later run of `cq_invert(R)` on it return every rail of the tape to `|0⟩`
+    on each branch where both ran under the same control and the cells `R` read are as `R` left
+    them; a branch whose control is off in a run is not touched by that run. An update of a host-resident object (rule 20) is classical code, no
     gate, and runs forward. A cell beside a register: 214.
     **A value made in the region and read after its `end`.** A rail made inside the region crosses
     the `end` only where a rule keeps it (a measured rail, a rotated register, a kept store's rail,
