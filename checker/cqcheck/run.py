@@ -1559,7 +1559,26 @@ def kept_results_module(text: str, handle_fns: Sequence[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-def _loads_bus(f: str, bodies: Dict[str, str]) -> bool:
+_LOCAL_GLOBAL = re.compile(r"(?m)^(@[-\w.$]+|@\"[^\"]*\") = (?:internal|private) (?:unnamed_addr )?global\b")
+
+
+def _written_host_globals(text: str) -> Set[str]:
+    """CR rule 20 (c): the internal non-constant globals some line of the module stores into or writes by a memory
+    intrinsic, directly or through a getelementptr of it. A plain load of one is read again by a twin, as a bus load is."""
+    names = {g for g in _LOCAL_GLOBAL.findall(text) if not g.lstrip('@"').startswith("__cq_")}   # not the compiler's own words
+    out: Set[str] = set()
+    for g in names:
+        pat = re.escape(g) + r"\b"
+        derived = set(re.findall(r"(?m)^\s+(%[-\w.$\"]+) = getelementptr [^\n]*" + pat, text))
+        for ln in re.findall(r"(?m)^\s+(?:store [^\n]*|call void @llvm\.mem(?:cpy|move|set)\.[^\n]*)$", text):
+            dst = ln.split("ptr", 2)[1] if ln.lstrip().startswith("call") else ln.rsplit("ptr", 1)[-1]
+            if re.search(pat, dst) or any(re.search(re.escape(d) + r"\b", dst) for d in derived):
+                out.add(g)
+                break
+    return out
+
+
+def _loads_bus(f: str, bodies: Dict[str, str], written: Set[str] = frozenset()) -> bool:
     seen: Set[str] = set()
     work = [f]
     while work:
@@ -1569,6 +1588,8 @@ def _loads_bus(f: str, bodies: Dict[str, str]) -> bool:
         seen.add(g)
         if "@cqrt_qram_load_" in bodies[g]:
             return True
+        if " = load " in bodies[g] and any(re.search(re.escape(w) + r"\b", bodies[g]) for w in written):
+            return True   # rule 20 (c): a plain load of a host-resident global that can change
         work.extend(_CALLED.findall(bodies[g]))
     return False
 
@@ -1862,10 +1883,11 @@ def overtaken_twin_module(text: str) -> str:
     bodies = {m.group(1): m.group(2) for m in _FN_BODY.finditer(text)}
     changes = _writes_memory(bodies, text)
     loads: Dict[str, bool] = {}
+    written = _written_host_globals(text)
 
     def loads_bus(g: str) -> bool:
         if g not in loads:
-            loads[g] = _loads_bus(g, bodies)
+            loads[g] = _loads_bus(g, bodies, written)
         return loads[g]
     marks: Dict[str, List[Tuple[str, str]]] = {}
     for f, b in bodies.items():

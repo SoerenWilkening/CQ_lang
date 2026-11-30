@@ -196,13 +196,39 @@ bool onlyAccessedThrough(const Value &Obj, function_ref<bool(const Value *)> tai
   return true;
 }
 
-// Rule 20 (a) with rule 24's case: a constant global, or an internal global only loaded through (48).
+// Rule 20 (c): every transitive user of GV in the module, through getelementptrs (constant expressions included), is of
+// a kind (b) lists. Its conditions (indices, stored values, predicates) are the fixpoint's (Analyzer::demoteGlobals).
+bool globalUsersShape(const GlobalVariable &GV, bool *stored = nullptr) {
+  SmallVector<const Value *, 8> work{&GV};
+  SmallPtrSet<const Value *, 16> seen;
+  while (!work.empty()) {
+    const Value *V = work.pop_back_val();
+    if (!seen.insert(V).second)
+      continue;
+    for (const Use &Us : V->uses()) {
+      const User *U = Us.getUser();
+      if (isa<GEPOperator>(U) && Us.getOperandNo() == 0)
+        work.push_back(U);
+      else if (isa<LoadInst>(U) || isa<ICmpInst>(U))
+        continue;
+      else if (isa<StoreInst>(U) && cast<StoreInst>(U)->getPointerOperand() == V) {
+        if (stored)
+          *stored = true;
+      } else if (auto *MI = dyn_cast<MemIntrinsic>(U); MI && Us.get() != MI->getLength()) {
+        if (stored && Us.get() == MI->getRawDest())
+          *stored = true;
+      } else if (auto *II = dyn_cast<IntrinsicInst>(U); II && (II->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(II)))
+        continue;
+      else
+        return false;
+    }
+  }
+  return true;
+}
+
+// Rule 20 (a), and (c) as far as the module's IR decides it (rule 24's never-stored global, 48, is one).
 bool hostGlobal(const GlobalVariable &GV) {
-  if (GV.isConstant())
-    return true;
-  bool stored = false;
-  return GV.hasLocalLinkage() && GV.hasInitializer() &&
-         onlyAccessedThrough(GV, [](const Value *) { return false; }, &stored) && !stored;
+  return GV.isConstant() || (GV.hasLocalLinkage() && GV.hasInitializer() && globalUsersShape(GV));
 }
 
 // <fenv.h> (C17 7.6): the floating-point environment calls rule 23 splits into host and rail parts.
@@ -272,6 +298,7 @@ public:
   // memory access (29% of SQLite's taint time). The IR does not change during one computeTaint.
   DenseMap<const Function *, bool> envMemo, modeMemo;
   DenseMap<const GlobalVariable *, bool> hostGlobalMemo;
+  DenseMap<const GlobalVariable *, bool> storedGlobalMemo;   // rule 20 (c): some instruction writes the global
   bool touchesEnvM(const Function &F) {
     auto it = envMemo.find(&F);
     return it != envMemo.end() ? it->second : (envMemo[&F] = touchesEnvT(F));
@@ -363,7 +390,13 @@ private:
   // Rule 20 (b), rule 23's and rule 24's cases: the monotone demotion test, part of the fixed point.
   bool hostAlloca(const AllocaInst *A) const { return !cur->demoted.count(A); }
   bool hostUsersOk(const AllocaInst &A);
+  bool hostUsersOk(const Value &Obj);
   void demoteAllocas(SpecState &S);
+  // Rule 20 (c): per function, the non-constant globals (c) may keep host-resident that its body uses, in module order.
+  DenseMap<const Function *, SmallVector<const GlobalVariable *, 2>> fnGlobals;
+  bool fnGlobalsBuilt = false;
+  void demoteGlobals(SpecState &S);
+  void collectDemotedGlobals();
   // The host-resident object p reaches, else nullptr (rule 20: no pointer is otherwise resolved).
   const Value *hostObject(const Value *ptr);
   bool quantumScope(const BasicBlock *BB) const { return blockCT(BB) || cur->ctl; }
@@ -1839,8 +1872,9 @@ const Value *Analyzer::hostObject(const Value *ptr) {
   const Value *b = hostBase(ptr);
   if (!b)
     return nullptr;
-  if (auto *GV = dyn_cast<GlobalVariable>(b))
-{
+  if (auto *GV = dyn_cast<GlobalVariable>(b)) {
+    if (st.demotedGlobals.count(GV))
+      return nullptr;
     auto it = hostGlobalMemo.find(GV);
     return (it != hostGlobalMemo.end() ? it->second : (hostGlobalMemo[GV] = hostGlobal(*GV))) ? b : nullptr;
   }
@@ -1887,7 +1921,12 @@ bool Analyzer::hostUsersOk(const AllocaInst &A) {
     return false;
   if (confinedFenvObject(A))
     return true;
-  SmallVector<const Value *, 8> work{&A};
+  return hostUsersOk(static_cast<const Value &>(A));
+}
+
+// Rule 20 (b)'s user list, and (c)'s: the users in cur's function (another function's are asked in its clones).
+bool Analyzer::hostUsersOk(const Value &Obj) {
+  SmallVector<const Value *, 8> work{&Obj};
   SmallPtrSet<const Value *, 16> seen;
   while (!work.empty()) {
     const Value *V = work.pop_back_val();
@@ -1895,8 +1934,10 @@ bool Analyzer::hostUsersOk(const AllocaInst &A) {
       continue;
     for (const Use &Us : V->uses()) {
       const User *U = Us.getUser();
-      if (auto *G = dyn_cast<GetElementPtrInst>(U)) {
-        if (Us.getOperandNo() != GetElementPtrInst::getPointerOperandIndex())
+      if (auto *In = dyn_cast<Instruction>(U); In && In->getFunction() != cur->F)
+        continue;
+      if (auto *G = dyn_cast<GEPOperator>(U)) {
+        if (Us.getOperandNo() != 0)
           return false;
         for (const Use &Idx : G->indices())
           if (L(Idx.get()).any())
@@ -1954,6 +1995,70 @@ void Analyzer::demoteAllocas(SpecState &S) {
       }
 }
 
+// Rule 20 (c): S's users of each global (c) may keep host-resident, under S's taint and predicates. A failing user is
+// recorded on S; collectDemotedGlobals demotes the global when S is a clone the test asks.
+void Analyzer::demoteGlobals(SpecState &S) {
+  if (!fnGlobalsBuilt) {
+    fnGlobalsBuilt = true;
+    for (const GlobalVariable &GV : st.M->globals()) {
+      if (GV.isConstant() || !hostGlobal(GV))
+        continue;
+      SmallVector<const Value *, 8> work{&GV};
+      SmallPtrSet<const Value *, 16> seen;
+      while (!work.empty()) {
+        const Value *V = work.pop_back_val();
+        if (!seen.insert(V).second)
+          continue;
+        for (const User *U : V->users()) {
+          if (auto *I = dyn_cast<Instruction>(U)) {
+            auto &v = fnGlobals[I->getFunction()];
+            if (v.empty() || v.back() != &GV)
+              v.push_back(&GV);
+          }
+          if (isa<GEPOperator>(U))
+            work.push_back(U);
+        }
+      }
+    }
+  }
+  auto it = fnGlobals.find(S.F);
+  if (it == fnGlobals.end())
+    return;
+  for (const GlobalVariable *GV : it->second)
+    if (!st.demotedGlobals.count(GV) && !S.failGlobals.count(GV) && !hostUsersOk(*GV)) {
+      S.failGlobals.insert(GV);
+      st.changed = true;
+    }
+}
+
+// Rule 20 (c): the clones asked are those reached from an own symbol, a -cq-roots clone, or a table clone of a function
+// the module takes the address of or a root list names; a failing user in one of them demotes its global everywhere.
+void Analyzer::collectDemotedGlobals() {
+  auto row = [&](const Function *F) {
+    StringRef cn = F->getName();
+    if (cn.starts_with("\x01_"))
+      cn = cn.drop_front(2);
+    return F->hasAddressTaken() || is_contained(st.opts.listed, cn);
+  };
+  SmallVector<SpecState *, 32> work;
+  for (auto &S : st.specs)
+    if (S->table ? row(S->F) : (S->isRoot || (S->inPlace && (!S->F->hasLocalLinkage() || S->F->hasAddressTaken()))))
+      work.push_back(S.get());
+  DenseSet<SpecState *> seen;
+  while (!work.empty()) {
+    SpecState *S = work.pop_back_val();
+    if (!seen.insert(S).second)
+      continue;
+    for (const GlobalVariable *GV : S->failGlobals)
+      if (st.demotedGlobals.insert(GV).second)
+        st.changed = true;
+    for (auto &[CB, v] : S->callees)
+      for (SpecState *C : v)
+        if (!C->table || row(C->F))
+          work.push_back(C);
+  }
+}
+
 // Rule 24: a volatile access is unobservable when its pointer operand is, through getelementptrs with untainted
 // indices, an alloca or an internal global whose every use is, through such getelementptrs, a load or a store through
 // it; every other volatile access is observable.
@@ -2002,8 +2107,18 @@ void Analyzer::transferLoad(LoadInst &LI) {
   const Value *ptr = LI.getPointerOperand();
   // Rule 3: every load is a bus load and its result a rail, except a load of a host-resident object, in any scope
   // (rule 20). An observable volatile load is a bus load whatever its object (cq-6b2i1).
-  bool host = hostObject(ptr) && !(LI.isVolatile() && observableVolatile(ptr, ownTainted()));
-  if (!host)
+  const Value *obj = hostObject(ptr);
+  bool host = obj && !(LI.isVolatile() && observableVolatile(ptr, ownTainted()));
+  // Rule 18: a twin reads memory again. A host-resident global (c) can change between the call and the twin, as a bus
+  // cell can, so its load places the twin as a bus load does.
+  bool changes = false;
+  if (auto *GV = dyn_cast_or_null<GlobalVariable>(obj); GV && !GV->isConstant()) {
+    auto [it, fresh] = storedGlobalMemo.try_emplace(GV, false);
+    if (fresh)
+      globalUsersShape(*GV, &it->second);
+    changes = it->second;
+  }
+  if (!host || changes)
     cur->busLoad = true;
   setL(&LI, host ? Lanes(n) : allLanes(n));
 }
@@ -2011,8 +2126,12 @@ void Analyzer::transferLoad(LoadInst &LI) {
 void Analyzer::transferStore(Instruction &I, Value *ptr, Value *val) {
   auto *SI = dyn_cast<StoreInst>(&I);
   bool observable = SI && SI->isVolatile() && observableVolatile(ptr, ownTainted());
-  if (SI && !observable && hostObject(ptr) && !L(val).any() && !quantumScope(I.getParent()))
-    return;   // a plain store into a host-resident object (rule 20)
+  if (SI && !observable && hostObject(ptr) && !L(val).any() && !quantumScope(I.getParent())) {
+    // A plain store into a host-resident object (rule 20). A global outlives the call: rule 19's store to outer memory.
+    if (isa<GlobalVariable>(hostObject(ptr)))
+      cur->writesOuter = true;
+    return;
+  }
   if (SI && !observable && SI->isVolatile() && neverLoaded(ptr))
     return;   // rules 19, 24: a dead local, nothing
   cur->writesOuter = true;   // a bus store (rule 5)
@@ -2024,11 +2143,12 @@ void Analyzer::transferStore(Instruction &I, Value *ptr, Value *val) {
 
 void Analyzer::transferMemIntrinsic(MemIntrinsic &MI) {
   // Rule 22, host-resident destination: the intrinsic stays (the alloca's user test decided).
-  if (hostObject(MI.getRawDest()) && !quantumScope(MI.getParent()) && !L(MI.getLength()).any()) {
-    if (auto *MS = dyn_cast<MemSetInst>(&MI)) {
-      if (!L(MS->getValue()).any())
-        return;
-    } else if (hostObject(cast<MemTransferInst>(&MI)->getRawSource())) {
+  if (const Value *H = hostObject(MI.getRawDest()); H && !quantumScope(MI.getParent()) && !L(MI.getLength()).any()) {
+    bool plainCopy = isa<MemSetInst>(MI) ? !L(cast<MemSetInst>(MI).getValue()).any()
+                                         : hostObject(cast<MemTransferInst>(&MI)->getRawSource()) != nullptr;
+    if (plainCopy) {
+      if (isa<GlobalVariable>(H))
+        cur->writesOuter = true;   // rule 19: a host-resident global outlives the call
       return;
     }
   }
@@ -2806,6 +2926,7 @@ void Analyzer::propagateEvents() {
       st.changed = true;
     }
   }
+  collectDemotedGlobals();
   auto add = [&](const Function *F) {
     if (st.calledAfter.insert(F).second)
       st.changed = true;
@@ -3198,6 +3319,7 @@ void Analyzer::analyze(SpecState &S) {
     if (++rounds > 1000)
       internalError("taint: per-function fixed point does not converge");
   } while (localChanged);
+  demoteGlobals(S);
   if (!S.taintedTerm.empty())
     S.anyQuantum = true;
   for (const BasicBlock *BB : fi.rpo)
@@ -3343,6 +3465,7 @@ void Analyzer::resetAnalysis() {
   st.calledAfter.clear();
   st.moduleHasEvent = false;
   st.quantumMemory = false;
+  st.demotedGlobals.clear();
   st.fenvSaved.clear();
   cur = nullptr;
   localChanged = false;
@@ -4798,7 +4921,7 @@ TaintInfo computeTaint(llvm::Module &M, const TaintOptions &opts) {
   A.run();
   // The answers that read a global's uses, taken now: the module the pass then builds beside the bodies uses them too.
   for (const llvm::GlobalVariable &GV : M.globals())
-    if (taintimpl::hostGlobal(GV))
+    if (taintimpl::hostGlobal(GV) && !T.impl->demotedGlobals.count(&GV))
       T.impl->hostGlobals.insert(&GV);
   for (auto &SS : T.impl->specs) {
     if (!SS->F || SS->F->isDeclaration())
