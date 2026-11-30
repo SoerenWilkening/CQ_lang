@@ -27,6 +27,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/ConstantRange.h"
@@ -194,18 +195,21 @@ bool cycleAvoiding(const BasicBlock *from, const BasicBlock *stop) {
   return false;
 }
 
-// The preceding store to `ptr` on the one path that reaches S: back through S's block and single predecessors.
-const StoreInst *precedingStore(const StoreInst &S, const Value *ptr) {
+// The preceding store to `ptr` on every path that reaches S: back through S's block and its dominators, never past a loop
+// header (a store of the loop runs again before S). A store to `ptr` in between is a change of the interval (Readers).
+const StoreInst *precedingStore(const StoreInst &S, const Value *ptr, DominatorTree &DT) {
   const Instruction *at = S.getPrevNode();
   const BasicBlock *bb = S.getParent();
-  SmallPtrSet<const BasicBlock *, 8> seen{bb};
   while (true) {
     for (; at; at = at->getPrevNode())
       if (auto *P = dyn_cast<StoreInst>(at); P && P->getPointerOperand() == ptr)
         return P->isVolatile() ? nullptr : P;
-    bb = bb->getSinglePredecessor();
-    if (!bb || !seen.insert(bb).second)
+    if (any_of(predecessors(bb), [&](const BasicBlock *p) { return DT.dominates(bb, p); }))
       return nullptr;
+    DomTreeNode *up = DT.getNode(bb) ? DT.getNode(bb)->getIDom() : nullptr;
+    if (!up)
+      return nullptr;
+    bb = up->getBlock();
     at = bb->getTerminator();
   }
 }
@@ -490,7 +494,7 @@ std::unique_ptr<Form> matchStore(LoweringContext &ctx, StoreInst &S) {
   F->S = &S;
   F->ptr = S.getPointerOperand();
   F->T = T;
-  Matcher m{ctx, S, *F, F->ptr, precedingStore(S, F->ptr), T};
+  Matcher m{ctx, S, *F, F->ptr, precedingStore(S, F->ptr, spine::shared(ctx).dt(*S.getFunction())), T};
   if (!m.run())
     return nullptr;
   F->U = m.U;
@@ -509,10 +513,11 @@ std::unique_ptr<Form> matchStore(LoweringContext &ctx, StoreInst &S) {
     // The store itself is a version change between the load and its next execution.
     if (cycleAvoiding(S.getParent(), F->L->getParent()))
       return nullptr;
-    SmallVector<const Instruction *, 2> ch;
-    changesBetween(ctx, *F->L, S, ch);
-    if (!ch.empty())
-      return nullptr;   // an update that is not this shape: rule 2's copy, a kept store
+    // Readers: the changes between the load and the store take the test d as from a preceding store.
+    changesBetween(ctx, *F->L, S, F->changes);
+    const DataLayout &DL = S.getDataLayout();
+    if (!F->changes.empty() && DL.getTypeStoreSize(F->U) < DL.getTypeStoreSize(F->T))
+      return nullptr;
   } else {
     // The interval runs from the preceding store: a step computed before it is not in the interval.
     auto *first = dyn_cast<Instruction>(F->steps.front().def);
@@ -722,10 +727,11 @@ Plan &plan(LoweringContext &ctx) {
         if (!c->isTerminator() && DT.dominates(c, F.S) &&
             all_of(F.changes, [&](const Instruction *o) { return o == c || DT.dominates(c, o); }))
           first = c;
+      // No change before the others on every path: right after the interval's start, the load or the preceding store.
       if (first)
         p->copyBefore[first].push_back(&F);
       else
-        p->copyAfter[F.Prev].push_back(&F);
+        p->copyAfter[F.L ? static_cast<const Instruction *>(F.L) : F.Prev].push_back(&F);
     }
   }
   return *p;
@@ -1130,14 +1136,14 @@ std::pair<Value *, uint64_t> changeCells(LoweringContext &ctx, const Instruction
   return {a, uint64_t(DL.getTypeStoreSize(St->getValueOperand()->getType()))};
 }
 
-void takeCopy(LoweringContext &ctx, Form &F, const Instruction &at, bool before) {
+void takeCopy(LoweringContext &ctx, Form &F, const Instruction &at) {
   IRBuilder<> &B = ctx.B();
   const DataLayout &DL = ctx.M.getDataLayout();
   F.d = nullptr;
   F.copied = true;
   Operand addr = address(ctx, F.ptr);
   Value *d = nullptr;
-  if (!addr.handle && before) {
+  if (!addr.handle) {
     uint64_t Sp = DL.getTypeStoreSize(F.U);
     if (all_of(F.changes, [&](const Instruction *ch) { return testable(ctx, *ch, at); })) {
       DenseMap<const Value *, Value *> done;
@@ -1254,7 +1260,34 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
   BasicBlock *form = BasicBlock::Create(C, "", &out);
   BasicBlock *over = BasicBlock::Create(C, "", &out);
   BasicBlock *join = BasicBlock::Create(C, "", &out);
-  B.CreateCondBr(F.d, form, over);
+  BranchInst *br1 = B.CreateCondBr(F.d, form, over);
+  // Rule 5 sentence 1: a load copy of y (the form's load, or the plain load a reader of a forwarded y reads) whose
+  // readers all run before the store is un-copied before the form changes the cell, and freed; at the join it would be
+  // overtaken, garbage inside a cq_invert region (cq-8dhs6).
+  SmallVector<RailId, 2> early;
+  for (const Value *v : {F.y, static_cast<const Value *>(F.L)}) {
+    if (!v || isa<Constant>(v) || !ctx.bound(v))
+      continue;
+    if (!all_of(v->users(), [&](const User *u) {
+          auto *I = dyn_cast<Instruction>(u);
+          if (!I)
+            return false;
+          if (I == F.S || I == F.trunc || I == F.zext ||
+              any_of(F.steps, [&](const Step &st) { return st.def == I || is_contained(st.arms, I); }))
+            return true;
+          return !isPotentiallyReachable(F.S, I);
+        }))
+      continue;
+    Operand o = ctx.operand(v);
+    auto *lc = o.handle ? dyn_cast<CallInst>(o.v) : nullptr;
+    if (!lc || !lc->getCalledFunction() || !lc->getCalledFunction()->getName().starts_with("cqrt_qram_load_"))
+      continue;
+    RailId id = ctx.unc().idOf(lc);
+    if (ctx.unc().liveRole(id) && !is_contained(early, id))
+      early.push_back(id);
+  }
+  if (!early.empty())
+    ctx.unc().resolveAt(br1, early);
   B.SetInsertPoint(form);
   Operand addr = address(ctx, F.ptr);
   Value *fc = accessControl(ctx);
@@ -1331,7 +1364,7 @@ bool inPlaceBefore(LoweringContext &ctx, Instruction &I) {
   Plan &P = plan(ctx);
   if (auto it = P.copyBefore.find(&I); it != P.copyBefore.end())
     for (Form *F : it->second)
-      takeCopy(ctx, *F, I, /*before=*/true);
+      takeCopy(ctx, *F, I);
   if (auto it = P.earlyAt.find(&I); it != P.earlyAt.end()) {
     for (unsigned k = 0; k <= it->second.second; ++k)
       emitPart(ctx, *it->second.first, P, k);
@@ -1346,7 +1379,7 @@ void inPlaceAfter(LoweringContext &ctx, Instruction &I) {
   Plan &P = plan(ctx);
   if (auto it = P.copyAfter.find(&I); it != P.copyAfter.end())
     for (Form *F : it->second)
-      takeCopy(ctx, *F, I, /*before=*/false);
+      takeCopy(ctx, *F, I);
 }
 
 bool inPlaceOnCell(LoweringContext &ctx, const Instruction &I) {
