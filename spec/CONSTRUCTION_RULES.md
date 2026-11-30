@@ -1442,7 +1442,27 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       (c) a global with local linkage (`internal`, `private`) and an initializer that is not
       `isConstant()`, whose every transitive user in the module, through such `getelementptr`s
       (a constant-expression `getelementptr` of it is one), is a user (b) lists, under (b)'s
-      conditions.
+      conditions; or
+      (d) the memory `main`'s `argv` and `envp` point to: both vectors and their strings, one
+      object for the module. A pointer reaches it when it is, untainted, `main`'s second or
+      third formal, a pointer loaded through a pointer that reaches it, a `getelementptr` with
+      untainted indices, a `phi` or `select` of such pointers only, or a pointer formal of a
+      function with local linkage whose address the module does not take, when every call of it
+      in the clones (c) asks passes such a pointer or a rail there (one that passes another
+      untainted pointer makes the formal bus-side in every clone; a rail reaches a clone whose
+      formal is a rail). Its users through such pointers are those (b) lists,
+      under (b)'s conditions, a stored pointer one that reaches it, a copy into it from it only;
+      and, outside a `cq_*` call, an actual of such a formal, an actual the call only reads
+      through and does not capture (`readonly` and `nocapture` on it or the call: its bus loads
+      read HOST cells), and an actual of rule 16's ordinary host call (no body, no rail among
+      the actuals, no quantum predicate in scope, no effect entry, not a root list's, no
+      stream call). Any other user, an actual of any other call, a `ptrtoint` and a `ret` among
+      them, makes the object bus-resident. The test is (c)'s, in
+      the same fixpoint and over the same clones. Under a quantum predicate the range test is
+      the host's at run time, the object's extent being no constant: `i32 @__cq_argv_in(ptr p,
+      i64 S)` (the injection bundle's) is nonzero iff `[p, p + S)` is inside `argv`'s or
+      `envp`'s vector, its null pointer included, or one of their strings, its NUL included,
+      as the process gave them to `main`.
       Any other user makes the `alloca` bus-resident. The test is local to one lowered function
       body (asked per clone) and is one monotone fixpoint with taint (rule 3): every `alloca`
       starts host-resident, a failing user demotes it, its loads become rails, and the test
@@ -1455,8 +1475,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       clone only it reaches, has no caller in view and is not asked. A plain store into a (c)
       global is not a template on SSA values (rule 19: its callee under a quantum predicate is
       the `_ctl` clone, whose store then demotes the global), and a load of a (c) global that
-      some instruction writes places a twin as a bus load does (rule 18: the twin reads it
-      again). A global with external
+      some instruction writes, or of (d) when some instruction or host call may write it,
+      places a twin as a bus load does (rule 18: the twin reads it again). A global with external
       linkage is bus-resident unless (a): another module may store anything into it.
       Rules 23 and 24 each add one case. The bytes of a host-resident object are on
       the bus all the same: an access that reaches them any other way reads HOST cells.
