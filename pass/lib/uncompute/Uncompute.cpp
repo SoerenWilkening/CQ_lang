@@ -4817,10 +4817,59 @@ void Uncompute::flushBefore(Instruction *point, ArrayRef<Value *> *liveLater) {
 // placement is free, rule 5). The rails pending at begin stay pending while the region is open; at its end
 // the end marker becomes a use of each that gained an anchor inside the region, so its item follows the
 // end; one with none is placed after its last anchor before the begin. Regions nest.
-void Uncompute::openInvert(Instruction *begin) {
+void Uncompute::openInvert(Instruction *begin) { openInvert(begin, nullptr); }
+
+void Uncompute::openInvert(Instruction *begin, ArrayRef<Value *> *live) {
   Impl &I = *impl;
   if (!begin || !begin->getParent())
     internalError("uncompute: openInvert needs an instruction in a block");
+  if (live) {
+    // cq-ncv3h: a loop's deferred reverse whose exit rails nothing reads at or after the begin runs before it, as
+    // flushBefore(P, liveLater) places one before a block's terminator. Left pending, flushAtExit placed it at the
+    // head of the return's block, inside the region when the end lies in that block.
+    I.syncPhiHits();
+    Impl::Ctx c{Impl::Mode::Local, begin, nullptr};
+    DenseSet<RailId> liveR;
+    for (Value *h : *live)
+      if (auto it = I.byHandle.find(h); it != I.byHandle.end())
+        for (RailId l : I.leaves(it->second))
+          for (RailId n : I.names(l))
+            liveR.insert(n);
+    // First the rails of begin's block whose every anchor precedes it and that no later instruction reads (the flag
+    // that read the loop's exit value): the reverse waits for its readers. A rail in a rule-6 clean-up is left to the
+    // flushes that ask its clean-up point.
+    BasicBlock *P = begin->getParent();
+    SmallVector<RailId, 16> cands;
+    for (RailId g = I.liveFrom(0); g < I.rails.size(); g = I.liveFrom(g + 1)) {
+      const Impl::Rail &r = I.rails[g];
+      if (r.ownedBy != kNone || r.deferred != kNone || I.frozen(g) || !I.resolvable(g) || !r.exitsDone.empty() ||
+          r.cleanup || !r.cleanupReaders.empty() || I.defBlock(g) != P ||
+          any_of(I.names(g), [&](RailId n) { return liveR.count(n) != 0; }))
+        continue;
+      if (all_of(I.anchors(g), [&](Instruction *a) {
+            return a->getParent() == P && (isa<CallBase>(a) || I.emitted.count(a) || I.isMergeHandle(a)) &&
+                   cq::comesBefore(a, begin);
+          }))
+        cands.push_back(g);
+    }
+    I.resolve(cands, c);
+    I.wrapLocal();
+    for (bool progress = true; progress;) {
+      progress = false;
+      for (RailId g = I.rails.size(); g-- > 0;) {   // cq-k0v13: last loop first
+        if (I.rails[g].deferred == kNone || I.frozen(g) || !I.resolvable(g) || !I.deferredLocalReady(g, begin, true))
+          continue;
+        if (any_of(I.readersOf(g), [&](RailId o) { return I.pending(o) && !I.done(o, c); }))
+          continue;
+        if (any_of(I.defs[I.rails[g].deferred].exits, [&](RailId x) {
+              return any_of(I.names(x), [&](RailId n) { return liveR.count(n) != 0; });
+            }))
+          continue;
+        I.place(g, c);
+        progress = true;
+      }
+    }
+  }
   DenseMap<RailId, SmallPtrSet<Instruction *, 8>> s;
   for (RailId g = I.liveFrom(0); g < I.rails.size(); g = I.liveFrom(g + 1))
     if (I.pending(g)) {

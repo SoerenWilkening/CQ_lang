@@ -2733,6 +2733,7 @@ typedef struct {
 typedef struct {
   iv_op *v;
   size_t n, cap;
+  uint32_t mark; /* cq-ncv3h: the rails that existed at the begin: handles 1..mark */
 } iv_list;
 static iv_list *iv_open;
 static size_t iv_capopen;
@@ -2742,6 +2743,7 @@ static size_t iv_npend, iv_cappend;
 
 void cqe__prealloc(int32_t h);   /* core.c */
 void cqe__recreated(int32_t h);  /* core.c */
+uint32_t cqe__nrails(void);      /* core.c */
 
 static char *iv_dup(const char *s) {
   if (!s)
@@ -2868,6 +2870,7 @@ static int iv_intercept(const char *sym, const char *sig, const char *csig, int3
         abort();
     }
     memset(&iv_open[iv_nopen++], 0, sizeof *iv_open);
+    iv_open[iv_nopen - 1].mark = cqe__nrails();
     return 1;
   }
   if (!csig && !strcmp(sym, "cqrt_invert_end")) {
@@ -2990,6 +2993,11 @@ static int iv_intercept(const char *sym, const char *sig, const char *csig, int3
     abort();
   for (int i = 0; i < nargs; ++i)
     memcpy(op.buf[i], argv[i], ty[i].bytes);
+  /* cq-ncv3h (CR rule 17: "the compiler places no uncompute of a rail allocated before the region inside it"): the
+     reversed list replays such an _unc against operands the region's other gates (an Ry among them) have changed. */
+  if (op.kind == IV_XOR && op.unc && op.out >= 1 && (uint32_t)op.out <= iv_open[iv_nopen - 1].mark)
+    cqe__violation("invert_unc_outside", op.out, "%s: uncomputes rail %d, made before the open cq_invert region", sym,
+                   (int)op.out);
   iv_append(&iv_open[iv_nopen - 1], &op);
   return 1;
 }

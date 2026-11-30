@@ -3656,8 +3656,15 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       BasicBlock *sx = SU.multi() ? SU.cont : exits::liveExit(*sl);
       if (!sx || !L.contains(sx))
         unimplemented("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
-      if (!c3 && sc == Case::ClassicalBound && anyReal && sl->getExitingBlock() && SU.abort.empty() && tripLocal(*sl, L)) {
-        // A trip-local sub-loop (176): its own unit, entered from the segment just opened at its header.
+      if (!c3 && sc == Case::ClassicalBound && (anyReal || anyLin) && sl->getExitingBlock() && SU.abort.empty() &&
+          tripLocal(*sl, L)) {
+        // A trip-local sub-loop (176): its own unit, entered from the segment just opened at its header. cq-54tjb: a header
+        // the open flow falls into (no classical branch before it: a constant trip count) gets that segment here, so its
+        // reverse runs in the trip as well, before a later gate on the rails it read (rule 5).
+        if (!anyReal) {
+          ctx.B().CreateBr(ob(b));
+          branchSeg(ob(b));
+        }
         BasicBlock *entry = cur;
         size_t nb = Out.size();
         auto sub = std::make_shared<Unit>(ctx, *sl);

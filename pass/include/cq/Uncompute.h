@@ -142,6 +142,10 @@ public:
   // marker); the others are placed after their last earlier anchor. Nested pairs nest; a closeInvert with
   // no open region (the begin was another function's) does nothing.
   void openInvert(llvm::Instruction *begin);
+  // cq-ncv3h (CR rule 17: "the compiler places no uncompute of a rail allocated before the region inside it"): first
+  // places, right before begin, every loop's deferred reverse whose exit rails nothing reads at or after begin (live:
+  // the handles a later instruction still reads), then opens the region as above.
+  void openInvert(llvm::Instruction *begin, llvm::ArrayRef<llvm::Value *> *live);
   void closeInvert(llvm::Instruction *end);
   // cq-037u2 (CR rule 17 with rule 14): is a cq_invert region of this lowering open (openInvert with no closeInvert yet)?
   bool invertOpen() const;
