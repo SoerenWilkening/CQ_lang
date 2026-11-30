@@ -63,7 +63,7 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # previous trip's register (no in-place form, forward). rl_carried needs rule 10 through a view in a rolled loop
            # (owed, CR §8): a note, and it FAILS against the full reversal.
            "region_operand.O1.ll": ["rop_xor", "rop_bfirst", "rop_add"],   # cq-unjzy: the operand read after the end
-           "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit
+           "invert_bool_cell.O1.ll": ["ibc_width"],   # cq-8dhs6: xor_i1 of _Bool cells reads an i8 load's low bit; FAILS: cq-ijkrp (the lowered region)
            # cq-8dhs6: KEPT_ONLY_BEHIND_D below; cq-stohd: the C oracle's F^-1(s) walks the orbit of s (MUTANTS below)
            "invert_kept_cell.O1.ll": ["ikc_fwd", "ikc_load"],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
