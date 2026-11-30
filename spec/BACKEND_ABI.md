@@ -47,13 +47,14 @@ measurement outcome. Classical values known only at run time (loop bounds, addre
 arrive as call arguments. The backend is a circuit builder driven by the host execution, not a
 translator of the IR. A call never returns before its gates are appended in program order.
 
-**Handles.** Every quantum object is an `i32` handle. There are three kinds:
+**Handles.** Every quantum object is an `i32` handle. There are four kinds:
 
 | kind | made by | width | released by |
 |---|---|---|---|
 | rail | `cqrt_alloc_<W>`, every forward template, `cqrt_qram_load*`, `cqrt_tape_write_<W>*`, `cqrt_tape_effect_<W>_controlled` | W qubits | `cqrt_free` (or never: kept, measured, tape, effect result) |
 | memory bus | `cqrt_qram_alloc_i8(i32 0)`, once per process (§1.10) | 2^64 cells × 8 qubits plus tape slots | never |
 | tape | `cqrt_tape_alloc` | append-only list of entries | never |
+| cell handle | `cqrt_cell_<W>` (§1.10) | no qubit of its own: the low W bits of the cells at one classical address | never |
 
 - **Handle 0 is reserved.** No allocation ever returns it; it denotes "no rail" in a handle
   position that has none on the path taken (CR §1.1). A handle is a classical value of the host
@@ -414,7 +415,36 @@ circuit.
 | `void @cqrt_qram_load_<W>[_hl][_controlled]_unc(i32 h, [i32 c,] i32 m, addr)` | h ^= the cells. **Precondition:** `addr` and c hold their forward values. Where the cells hold the value they had at the load, h = `\|0⟩` and the caller frees h; otherwise h stays allocated (CR rule 5). |
 | `void @cqrt_qram_store_<W>[_hl][_controlled]([i32 c,] i32 m, addr, i32 v)` | Takes a fresh tape slot t as wide as the cells, swaps t ↔ the cells (the displaced content goes out), then the cells ^= v. v is unchanged. `_controlled`: under c = 0 nothing is touched and t stays `\|0⟩`. A store has no `_unc`: t is allocated at every call and never released. |
 | `void @cqrt_qram_swap_<W>[_hl][_controlled]([i32 c,] i32 m, addr, i32 h)` | h ↔ the cells. No tape slot. Self-inverse: the undo is the same call. `_controlled`: under c = 0 nothing is touched. |
+| `i32 @cqrt_cell_<W>(i32 m, i64 addr)` → h | The cell handle of the low W bits of the cells at the classical address `addr`. No gate, no qubit, no host byte read, no change of any cell. See *Cell handle*, below. |
 
+- **Cell handle** (owner 2026-11-30). At a classical address the cells of one access are a fixed
+  set of qubits, so the program names them directly and no bus access is made. `h =
+  cqrt_cell_<W>(m, addr)` returns a handle that stands for the low W bits of the store-size(W)
+  cells from `addr` (Access width, above). The call appends nothing and touches nothing. The
+  handle is resolved at each use: it always means the cells at `addr` as they are then, whatever
+  moved through them in between. Two calls with the same `(W, addr)` may return the same handle.
+  A cell handle is never passed to `cqrt_free`; it is a classical value like every handle (pushed,
+  popped, selected, §0).
+  A cell handle may fill any rail operand of width W of a core gate (§1.1–§1.9, §1.15, `cqrt_measure_<W>`
+  included) or a template (forward and `_unc`), with these meanings:
+  - *In a read-only operand position* (a control, a source, a template operand): the call reads
+    the cells as a `_hl` load reads them. No cell changes, a HOST cell stays HOST, no host byte
+    is written, and an address that is not readable host memory and not a QUANTUM cell reads 0
+    (No fault, below).
+  - *As the target of an in-place core gate* (`ry`, `rz`, `not/and/or/xor_i1` `t`, `copy` `d`,
+    `xorc` `h`, `add`/`sub` `d`, `addc` `h`) *or of a measurement*: the call acts on the cells
+    exactly as the in-place form does (Undo, case 2): as if `t = cqrt_alloc_<W>(0)`,
+    `swap_<W>_hl(m, addr, t)`, the gate on `t`, `swap_<W>_hl(m, addr, t)`, `cqrt_free(t)`, with no
+    gate for the swaps. The overlay follows from that: classical-valued content after the gate
+    leaves the cells HOST and writes the host bytes, anything else makes them QUANTUM. The high
+    bits of a width that is not a multiple of 8 stay where they are.
+  - *Never:* an operand (`addr`, `v`, `h`, `c`) of a bus access (`cqrt_qram_*`), of a tape or
+    effect entry, or of a clone call's handle argument unless that clone's body uses it only as
+    above; two operands of one call whose cells overlap, unless both are read-only; the result
+    slot of a template. The compiler takes a load copy instead (`cqrt_qram_load_<W>_hl`).
+  A bus access at an address rail reaches the same cells: a cell handle and the bus are two
+  names of one memory. *Impl.:* the qubits of the cells (a HOST cell: its classical bits, X on
+  the 1-bits when a gate forces qubits, as for a swap); appends no gate of its own.
 - **Overlay.** A cell is HOST or QUANTUM. Every cell starts HOST: its value is the host byte at
   that address, read at each access and never snapshotted. A store or swap whose address and
   control (if any) are classical-valued (§0) and that leaves classical-valued content in the cells
@@ -597,6 +627,11 @@ circuit.
      reaches a cell (a `_Bool` cell: `swap_i1`, `cqrt_ry_i1`, `swap_i1`).
 
   Every other store is kept for the shot: its tape slot is never released (v and c: CR rule 5).
+  At a classical address neither case makes a bus access (CR rules 5, 20): the load copy of
+  case 1 that would be un-copied and freed is the cell handle itself (no copy, no `_unc`, no
+  free), and case 2 is its gates on the cell handle (no `alloc`, no swap, no free). A load copy
+  that is kept (overtaken, the value of a kept store, rotated) stays `cqrt_qram_load_<W>_hl`;
+  one whose only reader is its measurement is `cqrt_measure_<W>` on the cell handle.
 - **Under a quantum predicate** (an arm flag, a K-loop trip predicate) every bus access is the
   `_controlled` form, except the in-place form's two swaps at a classical address, which take no
   control (only the gate between them is controlled), and a load at a classical address that only

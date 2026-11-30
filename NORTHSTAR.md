@@ -82,7 +82,7 @@ it has no memory access, no `cq_*` call and no call, not even to make its loops 
 
 **2. General construction first.** One construction per IR concept, total over its inputs: a path
 predicate per block, a `select` chain per merge, a K-trip predicate chain per loop with a quantum
-exit, one bus access per load and store (rules 20 to 22), the rule-16/18/19/27 classification per call. The
+exit, one bus access per load and store, and at a classical address the cell itself where no copy is needed (rules 20 to 22), the rule-16/18/19/27 classification per call. The
 examples are what these constructions produce. There is no path gated by a pattern matcher and no
 ad-hoc lowering. Each construction is argued once (against Bennett.jl/BennettVM.jl where it is a template or a
 totalization) and witnessed by the examples its rule names. Where the spec fixes an outcome §6 can see, the construction reproduces

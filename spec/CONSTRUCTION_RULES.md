@@ -186,8 +186,13 @@ qram_store_<W>[_hl][_controlled]([c,] m, addr, v)
 qram_swap_<W>[_hl][_controlled]([c,] m, addr, h)
                                   h <-> cells (for N not a multiple of 8 the low N bits of the S cells; their high
                                   bits stay); its own inverse, no tape slot, no _unc. _controlled: under c = 0
-                                  nothing is touched. Its only use is the in-place form of rule 5, the only way a
-                                  non-diagonal gate acts on a cell
+                                  nothing is touched. Its only use is the in-place form of rule 5 at an address
+                                  rail
+cell_<W>(m, addr) -> h            the cell handle of the low W bits of the S cells at the classical i64 addr: no gate,
+                                  no qubit, nothing touched. h fills a rail operand of a core gate or template and
+                                  means the cells as they are at that use; never freed, never an operand of a bus
+                                  access (BACKEND_ABI §1.10, Cell handle). At a classical address it is the only way
+                                  a gate acts on a cell
                                   addr: the i32 handle of a 64-bit address rail (the QRAM query, decoded by the
                                   backend), or with _hl a classical i64 computed at run time. <W> is the width token
                                   of the access's LLVM type T (§1.2; a ptr is i64). S = DataLayout store-size(T) in
@@ -553,7 +558,10 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
          each step in order: the gate on h, or the update with rule 6's clean of the previous rail
          qram_swap_<W>(m, p, h or y'); free              ; the cell holds the result, the rail |0>
 
-   with `_hl` swaps for a classical `p` and the plain form for an address rail. The form is
+   for an address rail. For a classical `p` there is no rail, no swap and no free (owner
+   2026-11-30): `h = cell_<W>(m, p)` and each step is its gate on `h`, a rule-6 update the
+   in-place core gate where rule 6's in-place clause gives one and otherwise the `_hl` swaps as
+   above. The form is
    emitted at the STORE's position and no bus access lies between its two swaps: a load a step
    reads (`*p += *q`) is a plain load at its own program point, before the swap-out. The
    address rail and the steps' other operands are uncomputed after the second swap when their
@@ -595,9 +603,9 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      are the next form.
    - *Under a quantum predicate* `c` each gate is its controlled form and each update the
      composite `c ? g(h, …) : h` (a rule-6 bijection), so every step is the identity on `h` where
-     `c = 0`. At a classical `p` the swaps take no control (`qram_swap_<W>_hl(m, p, h)`, owner
-     2026-11-29): `p` is one cell on every branch, so swap, the steps, swap is the steps on the
-     cell under `c`. At an address rail the swaps are `_controlled` under `c`, and `h` and `y'`
+     `c = 0`. At a classical `p` the steps act on the cell handle under `c` (and where the swaps
+     remain they take no control, `qram_swap_<W>_hl(m, p, h)`, owner 2026-11-29): `p` is one
+     cell on every branch. At an address rail the swaps are `_controlled` under `c`, and `h` and `y'`
      are `|0⟩` again on the `c = 0` branch. Either way `c` is read up to the second swap, so no
      `_unc` it waits for lies between the swaps.
 
@@ -758,7 +766,9 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    instead the uncontrolled `qram_load_<W>_hl` (its `_unc` too, owner 2026-11-29) when its copy is
    un-copied and freed (sentence 1 of rule 5) and every reader of the copy is a template whose rail
    is uncomputed or the select template under the load's own control with the copy's value as its
-   true arm: where the control is 0 that select takes the other arm, so nothing depends on the copy. A load of a
+   true arm: where the control is 0 that select takes the other arm, so nothing depends on the copy.
+   Such a load, like every load at a classical address under no predicate whose copy is un-copied
+   and freed, makes no bus access at all (rule 20): its value is the cell handle. A load of a
    host-resident object (rule 20) is classical and runs unguarded; its value is a literal. The merge
    (`phi` or `select`) is one `cq_template_select_<W>[_shape]` per distinct incoming, chained with
    the complement arm innermost, into a fresh rail; arm rails are then uncomputed. No other merge
@@ -1369,9 +1379,22 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 
     | access of type T | classical address `p` | address rail `r` |
     |---|---|---|
-    | load | `h = qram_load_<W>_hl(m, p)` | `h = qram_load_<W>(m, r)` |
+    | load | `h = cell_<W>(m, p)`, or the copy `h = qram_load_<W>_hl(m, p)` | `h = qram_load_<W>(m, r)` |
     | store of `v` | `qram_store_<W>_hl(m, p, v)` | `qram_store_<W>(m, r, v)` |
-    | in-place form (rule 5) | `qram_swap_<W>_hl(m, p, h)` | `qram_swap_<W>(m, r, h)` |
+    | in-place form (rule 5) | the steps on `h = cell_<W>(m, p)` | `qram_swap_<W>(m, r, h)` |
+
+    - **A classical address makes no bus access where none is needed** (owner 2026-11-30). The
+      cells at a classical address are fixed qubits, and `cell_<W>(m, p)` names them (§1.3). A
+      load's value is the cell handle when sentence 1 of rule 5 would un-copy and free its copy
+      (the cells hold the loaded value up to the last reader and every `_unc` that re-reads
+      it), under no predicate or under rule 9's condition: no copy, no `_unc`, no free, and the
+      handle is recomputed from `p` wherever it is needed again (a reverse loop, a twin). A
+      loaded value that is only measured is `measure_<W>` on the cell handle. A load copy that
+      is kept (overtaken by a memory version change, the value of a kept store, rotated), one
+      under a predicate that rule 9 leaves controlled, and one whose value is an operand of a
+      bus access, a tape or effect entry or a call stay `qram_load_<W>_hl`. A store stays the
+      bus store. The same holds for a global, a heap block and a pointer argument as for a
+      local array: nothing is asked about the object.
 
     - **Every load is a bus load and its result is a rail; every store is a bus store** (the
       exceptions: a host-resident object, below, except as the source of a rule-22 copy into
