@@ -200,6 +200,8 @@ private:
 };
 // CR rule 9 (cq-eo3vg): rewrites each controlled _hl bus load the Uncompute items marked (a copy freed, read only by
 // uncomputed templates and the select under its own control), with all its un-copies, to the uncontrolled load; strips
-// the marks. Run once the module is built.
+// the marks. Rule 20 (cq-iyl1a): a marked _hl load (controlled or not) whose every reader reads it only becomes the cell
+// handle cqrt_cell_<W> (no _unc, no free), and an uncontrolled one only measured right after is measured on the cell handle.
+// Run once the module is built.
 void relaxLoads(llvm::Module &);
 }
