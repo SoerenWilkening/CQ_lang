@@ -1215,14 +1215,20 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     a quantum branch inside the region whose arm updates a register) the update is the select of an
     update with the predicate's flag, `y += f ? o : 0`, and the merge of `y'` with `y` at the join
     is the register's rail on both edges. In a rolled loop inside the region, a carried value whose
-    entry incoming is a register, whose trip update is such an update or a chain of them (one gate
-    each, a reader between two of them uncomputed before the next, rule 6) and whose trip predicate and
-    operand do not read it, is updated in place on the register's rail every trip (under a quantum
+    entry incoming is a register (or a `zext` of one: the carried value is a view of its rail, rule 3),
+    whose trip update is a chain of steps (one gate each, a reader between two of them uncomputed
+    before the next, rule 6), each such an update, a rotation of it (rule 10: the Ry on its rail under
+    the step's predicate), `zext (icmp ne y, z)` of a `_Bool` value with `z` in {0, 1} (`copy_i1(z,
+    y)`, a literal `xorc_i1`), or the merge of an arm's step with the unchanged value (the select of
+    an update; the register's rail on both edges), and whose steps' predicates and operands do not
+    read its own chain, is updated in place on the register's rail every trip (under a quantum
     trip predicate `a_j` as `y += a_j ? o : 0`): no carried rail, no per-trip clean-up, nothing
     pushed for it, no copy-out at the loop's exit, and the repeat after the `end` (below) does not
     recompute it; whether its image reaches the `end` is asked as outside loops. A trip rail that
     reads the register reads it as the trip has it, and is uncomputed where the register still holds
-    that value (owner 2026-11-27: every loop in a region is reversed this way). A clone does not
+    that value (owner 2026-11-27: every loop in a region is reversed this way), so a step's predicate
+    or operand may read another register the loop updates in place: what is made from it is
+    uncomputed in the trip, before the next gate on that register. A clone does not
     own its argument's rail, so a call never updates a register in place; a register passed by
     address is a bus cell, below. Classical code runs forward, no gate. An update that is none of
     these (`sub o, y`, `mul` by an odd literal, a select or loop update whose condition reads `y`)
