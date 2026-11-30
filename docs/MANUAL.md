@@ -87,6 +87,37 @@ does: it stops clang from merging the rotations of two arms of a branch into one
 - **Undefined behaviour stays undefined.** An input on which the C program divides by zero, shifts
   by the width or reads past an object is outside what the lowered program promises.
 
+### Tape regions: do, then undo
+
+An overwriting store to a quantum cell (`board[to] = pc`) cannot be undone by another store: the old
+contents go to a record qubit that stays for the run, and that record entangles everything that
+depends on the store. A reflection that runs imperative code forward and then backward (a diffusion
+built from `do_move` / `undo_move`) is then not the operator you wrote. A tape region fixes this for a
+"do, then undo" pair:
+
+```c
+cq_tape_begin(1); do_move(m); cq_tape_end();                            /* do: records on tape 1 */
+...                                                                     /* use the new state */
+cq_invert_begin(); cq_tape_begin(1); do_move(m); cq_tape_end(); cq_invert_end();   /* undo on tape 1 */
+```
+
+Inside a tape region, the code between the markers and every function it calls, each store keeps its
+record on the named tape, the same qubits on every run of the region, and nothing else: no copy of the
+stored value or of its condition is kept. `R` on a tape followed by `cq_invert(R)` on the same tape
+returns every record to |0⟩. The rules you must respect:
+
+- **Every run of a tape makes the same stores**: the same number of stores of the same widths in the
+  same order, forward and inverted. A run that differs aborts the program.
+- **The controls of a region come from state the region leaves alone.** A store under `if (c)` is
+  undone only when `c` is the same when the undo runs; compute `c` from values the region does not
+  write.
+- **`R` then `cq_invert(R)` cleans on the branches where both ran under the same control.** A branch on
+  which only one of them ran keeps that run's records.
+- **Outside a tape region nothing changes**: a store there is kept as always.
+
+Calls through function pointers and functions of a separately lowered library are lowered without the
+tape inside a region; call such code outside it.
+
 `examples/` has two complete programs, Grover search and Dicke-state preparation, with the problem
 size as a run-time argument; `examples/README.md` explains them.
 
