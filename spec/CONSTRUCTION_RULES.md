@@ -268,7 +268,7 @@ in-place target is never one of its own controls.
 ### 1.4 Clone naming
 
 ```
-clone := "__cq_q_" fn "_" mask [ "_b" bound { "_" bound } ] [ "_rm" | "_rmq" ] [ "_t" ] [ "_ctl" ] [ "_pure" ] [ "_unc" ]
+clone := "__cq_q_" fn "_" mask [ "_b" bound { "_" bound } ] [ "_rm" | "_rmq" ] [ "_keep" ] [ "_t" ] [ "_ctl" ] [ "_pure" ] [ "_unc" ]
 mask  := one digit per SCALAR formal of the function, LEFT TO RIGHT, after aggregate flattening,
          1 = quantum (a handle), 0 = classical (159 `shift_110`). A pointer is one scalar: 1 = a
          handle to a 64-bit address rail, 0 = the classical `ptr`; nothing about the pointee
@@ -303,6 +303,9 @@ _rmq   := the same clone when the mode is a rail: the trailing parameter is its 
           name for a classical mode and takes `_rmq` when the mode is a handle.
           With `_rm` or `_rmq` the all-zero mask names a clone, not the own symbol
           (`__cq_q_nx_0_rmq(double x, i32 mode)`).
+_keep  := the clone a call inside a tape region reaches (rule 5 *Tape region*): its body is
+          lowered as inside the region. With `_keep` the all-zero mask names a clone, not the
+          own symbol (`__cq_q_mov_v_keep`).
 ```
 A clone name is read right to left: the suffix words, then the `_b` bounds, then the mask (`v` or
 the rightmost token of binary digits), and `fn` is whatever remains. A name with bounds is internal
@@ -555,7 +558,13 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    **Tape region.** `cq_tape_begin(id)` / `cq_tape_end()` (`CQ.h`; `id` a classical `int`) are the
    run-time primitives `keep_begin(id)` / `keep_end()` (§1.3), events of the host execution like
    rule 17's markers; the code between them is what lies between the two calls in the IR the
-   compiler receives. Regions nest, and the innermost open one is the tape of an access. Tape `id`
+   compiler receives, and the body of every function a direct call there reaches (its `_keep`
+   clone, §1.4, whose calls by name reach `_keep` clones in turn). An indirect call, a table
+   clone and a declared clone (rules 19, 27) are lowered as outside: their stores take tape slots
+   at run time all the same (BACKEND_ABI §1.16), but their value and control rails are kept as
+   outside. Regions nest, and the innermost open one is the tape of an access. Regions open on
+   one tape at once each take its rails from the start (BACKEND_ABI §1.16): the inner run takes
+   the rails the outer run holds, and rule 17 *Memory* promises nothing for either. Tape `id`
    is a list of rails that lives for the shot. The first run of a region on it allocates them;
    every later run on it, forward or inside a `cq_invert` region, takes the same rails in the same
    order, and none is freed. The backend aborts when a run takes a rail of another width than the
@@ -565,14 +574,24 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      value rail and its control rail are not kept: each follows its producer (a template result is
      uncomputed after its last reader, a load copy un-copied by sentence 1), the store counting as
      a reader. A seed value rail is freed after the store.
-   - *Load.* A load copy that a memory version change overtakes is the tape's next rail
-     (`keep_<W>()`): the load XORs into it, the un-copy XORs into it again, and it stays. A load
-     copy that is freed is as outside.
+   - *Load.* A load copy is the tape's next rail (`keep_<W>()`): the load XORs into it by its own
+     un-copy form (`qram_load_<W>[_hl][_controlled]_unc(h, …)`), the un-copy of sentence 1 XORs
+     into it again, and it stays, on every path: whether a memory version change overtakes it or
+     not (the run of `R` and the run of `cq_invert(R)` may un-copy it on different sides of a
+     change, rule 17 *Registers*, and both take the same rails).
+   - *Call result.* The result `r` of a clone that loads and has a twin (rule 18) is copied into
+     the tape's next rail `h` right after the call (`h = keep_<W>(); copy_<W>(r, h)`), the twin
+     zeroes `r` there and `r` is freed; every reader reads `h`, which stays. A `_keep` clone with
+     no twin returns its result in the tape's next rail `t`, which the caller keeps (rule 18): its
+     copy-out is `keep_<W>()` (a classical result `keep_<W>()` and `xorc_<W>`), and a rule-6
+     image `r` it returns (204) is swapped into it, `copy_<W>(r, t); copy_<W>(t, r)`, and freed
+     (`t` is `|0⟩` on a forward run, as a store's slot is; the replay of `cq_invert(R)` swaps it
+     back before it undoes what made `r`).
    - Every bus access under a quantum predicate is the `_controlled` form, rule 9's merge load
      included.
    - A kept `a_K` of a loop in the region (rule 14) is the tape's next rail, its chain XORed in.
-   A measured rail, a rotated load copy and a tape or abort rail of rule 16 are as outside. Outside
-   a tape region sentences 1 to 3 hold as written. The records of a run are then removed by the
+   A measured rail, a measured or rotated load copy and a tape or abort rail of rule 16 are as
+   outside. Outside a tape region sentences 1 to 3 hold as written. The records of a run are then removed by the
    adjoint run on the same tape (rule 17 *Memory*).
 
    **In-place form.** `y = load p; y_1 = g_1(y, …); …; y' = g_n(y_{n−1}, …); store y', p` on
