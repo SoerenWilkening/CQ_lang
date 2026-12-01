@@ -37,6 +37,9 @@ void lowerStore(LoweringContext &, llvm::StoreInst &);
 // start (its load or preceding store) when no change of the interval comes before the others on every path.
 bool inPlaceBefore(LoweringContext &, llvm::Instruction &);
 void inPlaceAfter(LoweringContext &, llvm::Instruction &);
+// A chain value the in-place form leaves in its cell, read by a plain load (rule 5 Same cell): bind x to a new load of
+// the cell here (rule 17: made again after cq_invert_end). False when x is no such value.
+bool reloadChainValue(LoweringContext &, const llvm::Instruction &x);
 // Is original instruction I a step a rule-5 in-place form runs on its cell (h = swap-in of the cell, the steps on h)? Such a
 // cq_theta rotates the cell's content, never the rail of its SSA operand (rule 16's snapshot asks which rail it modifies).
 bool inPlaceOnCell(LoweringContext &, const llvm::Instruction &);

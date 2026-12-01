@@ -1728,9 +1728,31 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
   }
 }
 
+// x = a plain load of its cell q. Lowered again (rule 17: a region's value read after cq_invert_end is made again
+// there), the new load replaces the binding.
+void bindCellLoad(LoweringContext &ctx, const Instruction *x, const Value *q) {
+  Operand o{emitLoad(ctx, x->getType(), address(ctx, q)), true};
+  if (ctx.bound(x))
+    ctx.rebind(x, {o});
+  else
+    spine::bindOperand(ctx, x, o);
+}
+
 } // namespace
 
 // -------------------------------------------------------------------------------------------------------------------
+
+bool reloadChainValue(LoweringContext &ctx, const Instruction &x) {
+  if (x.getFunction() != ctx.S.F)
+    return false;
+  for (auto &[r, xs] : plan(ctx).loadAt)
+    for (auto &[y, q] : xs)
+      if (y == &x) {
+        bindCellLoad(ctx, y, q);
+        return true;
+      }
+  return false;
+}
 
 bool inPlaceBefore(LoweringContext &ctx, Instruction &I) {
   if (I.getFunction() != ctx.S.F)
@@ -1738,7 +1760,7 @@ bool inPlaceBefore(LoweringContext &ctx, Instruction &I) {
   Plan &P = plan(ctx);
   if (auto it = P.loadAt.find(&I); it != P.loadAt.end())
     for (auto &[x, q] : it->second)   // rule 5 Same cell: another reader of a chain value
-      spine::bindOperand(ctx, x, Operand{emitLoad(ctx, x->getType(), address(ctx, q)), true});
+      bindCellLoad(ctx, x, q);
   if (auto it = P.copyBefore.find(&I); it != P.copyBefore.end())
     for (Form *F : it->second)
       takeCopy(ctx, *F, I);
