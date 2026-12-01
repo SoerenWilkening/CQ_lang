@@ -955,6 +955,10 @@ it.
   own: the inverse of a region is the adjoint of the circuit its forward run built, and the rail
   holds the same values there under the same control, however it was rebuilt. Under an off control
   the access is the identity whatever the rail holds.
+  A store or swap at a quantum address run inverted in a region leaves the notes (§1.10 *Objects*,
+  the cell rule) of the cells it reaches as they are: each goes back to something it held in the
+  forward run, whose accesses left it noted with that in union with what they wrote, and the rail
+  the reversed code swaps in carries no note of its own.
 - **Abort.** A run that takes a rail of another width than the tape's first run took at that
   position, or reaches `end` with the cursor not at the tape's length (a later run), or calls
   `cqrt_keep_<W>` or `end` with no region open, or runs inverted an access through an address rail
