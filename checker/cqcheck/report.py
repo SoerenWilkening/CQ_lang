@@ -329,11 +329,8 @@ def _verify_uncached(lowered: Path, passes: str) -> Tuple[str, str]:
               "-disable-output", str(lowered)])
     if r.returncode == 0:
         return PASS, ""
-    msg = _first_error_line(r.stderr)
-    # The verifier names its check in a report_fatal_error; an unbuilt verifier is not a verdict.
-    if "cq: unimplemented:" in msg:
-        return ERROR, f"verifier: {msg}"
-    return FAIL, f"verifier: {msg}"
+    # The verifier names its check in a report_fatal_error; it declines no shape (owner 2026-12-01).
+    return FAIL, f"verifier: {_first_error_line(r.stderr)}"
 
 
 # --------------------------------------------------------------------------------------------

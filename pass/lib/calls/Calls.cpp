@@ -2616,7 +2616,7 @@ void lowerVarargs(LoweringContext &ctx, Instruction &I) {
 }
 
 void lowerAsm(LoweringContext &, CallBase &CB) {
-  unimplemented("calls: calls::lowerAsm (inline asm with a quantum operand, rule 27: cq-w3-asm)", &CB);
+  noteUnbuilt("calls: calls::lowerAsm (inline asm with a quantum operand, rule 27: cq-w3-asm)", &CB);
 }
 
 } // namespace cq::calls

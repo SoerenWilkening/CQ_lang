@@ -2231,7 +2231,7 @@ SmallVector<Operand, 4> mergeFieldsOf(LoweringContext &ctx, PHINode &phi, ArrayR
       continue;
     }
     if (tys[k]->isPointerTy())
-      unimplemented("pred: a pointer field of a composite merged under a quantum predicate (rule 21's pointer "
+      noteUnbuilt("pred: a pointer field of a composite merged under a quantum predicate (rule 21's pointer "
                     "merge of a field)",
                     &phi);
     std::vector<std::pair<Pred, Operand>> chain;
@@ -2259,7 +2259,7 @@ void lowerMergeFields(LoweringContext &ctx, PHINode &phi, bool rebind) {
   auto fieldsOf = [&](const Value *v) {
     SmallVector<Operand, 4> f = aggr::flattenResult(ctx, v);
     if (f.size() != tys.size())
-      unimplemented("pred: a merge of a composite with a packed integer leaf (cq-0umd: its field widths are not "
+      noteUnbuilt("pred: a merge of a composite with a packed integer leaf (cq-0umd: its field widths are not "
                     "recorded)",
                     &phi);
     return f;

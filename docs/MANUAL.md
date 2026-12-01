@@ -213,7 +213,7 @@ failure.
 
 | You see | It means | Do |
 |---|---|---|
-| `cq: internal error: …` or `cq: unimplemented: …` and no output | A compiler bug. There is no unsupported program: every C program is meant to lower. | Report it with `linked.ll` from `--save-temps DIR`. |
+| `cq: internal error: …` and no output | A compiler bug. There is no unsupported program: every C program is meant to lower. | Report it with `linked.ll` from `--save-temps DIR`. |
 | `cq: note: unbuilt: … site: …` | The pass went through a construction it has not finished; the output may be wrong. | Run `--cq-check`, and report it. |
 | `--cq-check` exits 1 | The lowered program differs from the C program on a printed input. | First rule out a loop that needs more than K trips; otherwise report it. |
 | `--cq-check` exits 2 | The checker ran out of its search budget without finding a difference. | Check a smaller entry function with `--cq-entry`. |

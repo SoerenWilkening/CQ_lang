@@ -6,7 +6,7 @@ Per probe module in probes/: cq-lower (with its built-in structural verifier) ex
 accepts the output, and each `; CHECK <fn>: <text>` occurs in <fn>'s lowered body (`%{{name}}`
 matches any local; `%[[NAME]]` matches any local and binds NAME for the probe's later CHECK lines,
 where a second `%[[NAME]]` must be the same local), each `; CHECK-COUNT <fn>: <text> <n>` exactly n times. A probe with `; FATAL: <text>` must instead make
-cq-lower fail with <text> in its message (cq::unimplemented). Outputs go to
+cq-lower fail with <text> in its message (cq::internalError). Outputs go to
 build/tests/rot-cry/out/.
 """
 import argparse
@@ -56,7 +56,7 @@ def main() -> int:
         reasons = []
         fatal = re.search(r"^; FATAL: (.*)$", p.read_text(), re.M)
         if fatal:
-            # cq::unimplemented: cq-lower fails and its message contains the expected text.
+            # cq::internalError: cq-lower fails and its message contains the expected text.
             if r.returncode == 0:
                 reasons.append("cq-lower succeeded, expected: " + fatal.group(1))
             elif fatal.group(1).strip() not in r.stderr:

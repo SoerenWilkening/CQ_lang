@@ -2687,7 +2687,7 @@ void Analyzer::transferCall(CallBase &CB) {
   if (CB.isInlineAsm()) {
     for (const Use &A : CB.args())
       if (L(A.get()).any())
-        unimplemented("taint: inline asm with a quantum operand (build step: rule 27 inline asm, waits for its "
+        noteUnbuilt("taint: inline asm with a quantum operand (build step: rule 27 inline asm, waits for its "
                       "CQ_spec example)",
                       &CB);
     return;

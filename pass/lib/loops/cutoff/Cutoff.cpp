@@ -352,7 +352,7 @@ private:
     if (isa<IndirectBrInst>(t))
       return;   // rule 13 (b137e75): a switch on the address
     if (isa<CallBrInst>(t))
-      unimplemented("loops-cutoff: asm goto (callbr) inside a rule-14 loop: inline asm with a quantum operand "
+      noteUnbuilt("loops-cutoff: asm goto (callbr) inside a rule-14 loop: inline asm with a quantum operand "
                     "(rule 27) waits for its CQ_spec example (build step 3)",
                     t);
     internalError("loops-cutoff: a terminator the pinned pipeline cannot emit (CR rule 25, §0: C, x86-64, "
@@ -577,7 +577,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
   if (multi)
     for (BasicBlock *e : exiting)
       if (A.LI.getLoopFor(e) != &L && any_of(successors(e), liveEdge))
-        unimplemented("loops-cutoff: a multi-exit K-loop with an exit from inside a sub-loop (cq-lgkx)", e->getTerminator());
+        noteUnbuilt("loops-cutoff: a multi-exit K-loop with an exit from inside a sub-loop (cq-lgkx)", e->getTerminator());
 
   // The trip order: reverse post-order of the loop's blocks, back edges dropped.
   std::vector<BasicBlock *> order;
@@ -696,7 +696,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       if (SU.contains(*S, b) || is_contained(SU.dead, b))
         return Pred::bottom();   // inside the sub-unit (its exit arm, its noreturn arm: its own trips) or dead
       if (SU.cont != b)
-        unimplemented("loops-cutoff: a nested K-loop with more than one exit block (cq-lgkx)", p->getTerminator());
+        noteUnbuilt("loops-cutoff: a nested K-loop with more than one exit block (cq-lgkx)", p->getTerminator());
       return local.find(S->getHeader())->second;   // the sub-loop as a unit always ends at its exit
     }
     if (!is_contained(U.abort, b) && receiver(p) == b) {
@@ -1110,9 +1110,9 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
         }
       }
       if (!isQ(&P))
-        unimplemented("loops-cutoff: a classical phi joining a multi-exit K-loop's exits (cq-uytx)", &P);
+        noteUnbuilt("loops-cutoff: a classical phi joining a multi-exit K-loop's exits (cq-uytx)", &P);
       if (!(P.getType()->isPointerTy() || P.getType()->isIntegerTy() || P.getType()->isFloatingPointTy()))
-        unimplemented("loops-cutoff: a non-scalar phi joining a multi-exit K-loop's exits (cq-p45s)", &P);
+        noteUnbuilt("loops-cutoff: a non-scalar phi joining a multi-exit K-loop's exits (cq-p45s)", &P);
       // The value where the unit does not run. Its incomings from outside the unit are taken only where the
       // header is not reached (mutually exclusive with every trip's exit). Several differing ones are rule 9's
       // select chain over their edge predicates, built before the loop. A phi a unit lowered earlier already
@@ -1140,7 +1140,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
         if ((outsideEdge(u) & cH).isBottom())
           continue;
         if (!(outsideEdge(u) & pH).isBottom())
-          unimplemented("loops-cutoff: a phi joining a multi-exit K-loop's exits with an incoming from outside the "
+          noteUnbuilt("loops-cutoff: a phi joining a multi-exit K-loop's exits with an incoming from outside the "
                         "loop on an edge that does not exclude the loop (cq-uytx)",
                         &P);
         Value *v = P.getIncomingValue(i);
@@ -1457,7 +1457,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
     // classical start): a classical value in each trip, nothing carried.
     if (!h->getType()->isIntegerTy() && !h->getType()->isFloatingPointTy() && (isQ(h) || !h->getType()->isPointerTy()) &&
         !h->getType()->isPointerTy())   // rule 3: a pointer is carried as an i64 handle
-      unimplemented("loops-cutoff: a carried value that is not a scalar (aggregates, pointers) (cq-p45s)", h);
+      noteUnbuilt("loops-cutoff: a carried value that is not a scalar (aggregates, pointers) (cq-p45s)", h);
     Operand init = initOf(h, false);
     if (isQ(h) && !init.handle) {
       init = Operand{seedRail(init.v, h->getType()), true};
@@ -2256,7 +2256,7 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
           if (is_contained(SU.abort, b) || is_contained(SU.dead, b))
             return std::nullopt;
           if (SU.cont != b)
-            unimplemented("loops-cutoff: a loop of a K-loop's exit arm with more than one live exit block "
+            noteUnbuilt("loops-cutoff: a loop of a K-loop's exit arm with more than one live exit block "
                           "(nested general forms, cq-lgkx)",
                           u->getTerminator());
           return it->second;
@@ -4519,7 +4519,7 @@ Unit computeUnit(const Loop &L) {
       c = t;
   }
   if (!c)
-    unimplemented("loops-cutoff: a rule-14 loop whose live exits have no common post-dominator (cq-0dvv)",
+    noteUnbuilt("loops-cutoff: a rule-14 loop whose live exits have no common post-dominator (cq-0dvv)",
                   U.live.front()->getTerminator());
   if (L.contains(c))
     internalError("loops-cutoff: a loop's exits post-dominated by a block of the loop", c);

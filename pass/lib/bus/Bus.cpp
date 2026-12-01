@@ -604,8 +604,7 @@ void lowerAtomic(LoweringContext &ctx, Instruction &I) {
   case Op::FMax: res = hl("fmax", w, oldOp, val); break;
   case Op::FMin: res = hl("fmin", w, oldOp, val); break;
   default:
-    report_fatal_error("cq: unimplemented: bus: an atomicrmw operation clang 19 does not emit for C",
-                       /*gen_crash_diag=*/false);
+    internalError("bus: an atomicrmw operation clang 19 does not emit for C (CR rule 25, §0)", R);
   }
   emitKeptStore(ctx, T, addr, Operand{res, true}, /*data=*/true);   // computed (and, or, min, fadd, ...)
   spine::bindOperand(ctx, R, oldOp);

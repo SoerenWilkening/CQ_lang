@@ -434,7 +434,7 @@ static unsigned edgeCond(const BasicBlock *from, const BasicBlock *to, Oracle &O
     // (rule 8) like a classical switch's case.
     for (const Use &a : cb->args())
       if (O.isQuantum(a.get()))
-        unimplemented("pred: asm goto (callbr) with a quantum operand: inline asm with a quantum operand (rule 27) "
+        noteUnbuilt("pred: asm goto (callbr) with a quantum operand: inline asm with a quantum operand (rule 27) "
                       "waits for its CQ_spec example (build step 3)",
                       term);
     unsigned r = Bdd::F;

@@ -1050,13 +1050,13 @@ void lowerCompositeSelect(LoweringContext &ctx, SelectInst &sel) {
       Type *ft = tys[l];
       if (pt[l] != 1) {
         if (a.handle && b.handle)
-          unimplemented("aggr: a select whose two arms hold a packed integer leaf (cq-0umd) as rails: the "
+          noteUnbuilt("aggr: a select whose two arms hold a packed integer leaf (cq-0umd) as rails: the "
                         "field widths are not recorded with the field counts",
                         &sel);
         ft = (a.handle ? b : a).v->getType();
       }
       if (ft->isPointerTy())
-        unimplemented("aggr: a pointer field of a select that chooses between two pointers on a rail (rule 21's "
+        noteUnbuilt("aggr: a pointer field of a select that chooses between two pointers on a rail (rule 21's "
                       "pointer merge of a field)",
                       &sel);
       out.push_back(selectLeaf(ctx, c, a, b, railTypeOf(ft), &sel));

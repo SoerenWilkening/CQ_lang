@@ -581,7 +581,7 @@ void Walker::plan() {
       continue;
     }
     if (isa<CallBrInst>(t))
-      unimplemented("spine: asm goto (callbr) in a lowered function: inline asm (rule 27) waits for its CQ_spec "
+      noteUnbuilt("spine: asm goto (callbr) in a lowered function: inline asm (rule 27) waits for its CQ_spec "
                     "example (build step 3)",
                     t);
     if (auto *ib = dyn_cast<IndirectBrInst>(t)) {
@@ -804,7 +804,7 @@ void Walker::planGuards() {
         std::vector<unsigned> cube;
         cover(cube, Pred::top(), 0);
         if (!ok)
-          unimplemented("spine: the classical factor of a block predicate depends on a branch condition that does "
+          noteUnbuilt("spine: the classical factor of a block predicate depends on a branch condition that does "
                         "not dominate the block (rule 8)",
                         b->getTerminator());
         conj = Pred::bottom();
@@ -2735,7 +2735,7 @@ void Walker::run() {
           continue;
         }
         if (v && v != op->getIncomingValue(i))
-          unimplemented("spine: a classical phi whose output edge the linearization made stands for several "
+          noteUnbuilt("spine: a classical phi whose output edge the linearization made stands for several "
                         "original edges with different incomings (cq-mtt, cq-bq0)",
                         op);
         v = op->getIncomingValue(i);
@@ -2743,7 +2743,7 @@ void Walker::run() {
       }
       Value *nv;
       if (fromUnit && v)
-        unimplemented("spine: a classical phi whose output edge stands for a loop unit's exit edges and another edge", op);
+        noteUnbuilt("spine: a classical phi whose output edge stands for a loop unit's exit edges and another edge", op);
       if (fromUnit && !v) {
         nv = uc->second;
       } else if (!v) {

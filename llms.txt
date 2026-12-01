@@ -100,11 +100,11 @@ https://github.com/SoerenWilkening/opcode_quantum_operations (see README.md).
 
 ## Reading failures
 
-- `cq: internal error: ...` or `cq: unimplemented: ...`: a compiler bug, never a property of the program. There is no
+- `cq: internal error: ...`: a compiler bug, never a property of the program. There is no
   "unsupported" diagnostic. Keep `linked.ll` and report it; do not rewrite the program to dodge it
   without saying so.
-- `cq: note: unbuilt: ... site: ...`: the pass went through a construction it has not finished; the output
-  may be wrong. Run `--cq-check` and report it.
+- `cq: note: unbuilt: ... site: ...`: the pass went through a construction it has not finished and ran on;
+  the output may be wrong. Run `--cq-check` and report it.
 - `--cq-check` exit 1: the lowering differs from C on the printed input. Check first whether a
   quantum-exit loop needs more than K trips.
 - `tape-clean: N tape region rail(s) not 0 at exit` (cqcheck user, `--tape-clean` to fail on it): a tape region's qubits are not

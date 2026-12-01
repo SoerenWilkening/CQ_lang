@@ -1226,7 +1226,7 @@ void requirePlaced(LoweringContext &ctx, State &st, const Instruction &I) {
   LoopInfo &LI = loopInfo(st, *I.getFunction());
   for (const Loop *L = LI.getLoopFor(I.getParent()); L; L = L->getParentLoop())
     if (loops::classify(*L, ctx.T, ctx.S) != loops::Case::QuantumExit)
-      unimplemented("eff-fenv: the quantum floating-point environment changes inside a classically bounded loop "
+      noteUnbuilt("eff-fenv: the quantum floating-point environment changes inside a classically bounded loop "
                     "(rule 14 cases 1 and 3: a loop-carried rule 23 state, its header phi and the copy-out before the "
                     "reverse need the loop module, cq-v1fu)",
                     &I);
@@ -1272,7 +1272,7 @@ void requireWritable(LoweringContext &ctx, State &st, const Instruction &I, bool
     return true;
   });
   if (bad)
-    unimplemented(kIssueHostCall, bad);
+    noteUnbuilt(kIssueHostCall, bad);
 }
 
 // The classical value rail h holds at the builder's point when rule 2 collapses it (every source a
@@ -1794,7 +1794,7 @@ void lowerConstrained(LoweringContext &ctx, CallBase &CB) {
     return;
   }
   if (!op && !fmuladd)
-    unimplemented(kIssueLibm, &CI);
+    noteUnbuilt(kIssueLibm, &CI);
   if (!isQ(ctx, &CI))
     internalError("eff-fenv: a quantum constrained op that taint calls classical (rule 23 taint)", &CI);
   if (raises(CI))
@@ -2613,7 +2613,7 @@ Operand modeArg(LoweringContext &ctx, CallBase &site, const Specialization &call
     return Operand{seed(ctx, st, classicalMode(ctx, st, site)), true};
   }
   if (c.mode)
-    unimplemented(kIssueModeClone, &site);   // taint gives a classical-mode callee where eff-fenv holds a rail
+    noteUnbuilt(kIssueModeClone, &site);   // taint gives a classical-mode callee where eff-fenv holds a rail
   return Operand{classicalMode(ctx, st, site), false};
 }
 
@@ -2687,7 +2687,7 @@ Value *cloneExitFlags(LoweringContext &ctx, ReturnInst &ret) {
     internalError("eff-fenv: cloneExitFlags in a clone whose environment was not bound", &ret);
   Part c = cur(ctx, st);
   if (c.mode && c.mode != st.initial.mode)
-    unimplemented(kIssueModeClone, &ret);   // a mode rail the clone made: 82's ABI returns no mode
+    noteUnbuilt(kIssueModeClone, &ret);   // a mode rail the clone made: 82's ABI returns no mode
   if (!c.flags)
     return seed(ctx, st, i32(ctx, 0));
   return c.flags;
