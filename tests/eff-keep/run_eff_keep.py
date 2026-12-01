@@ -16,6 +16,7 @@ controlled and a kept a_K is a tape rail. Each probe entry runs a region R on a 
   - the entry-specific shapes of SHAPES.
   - the §6 run, per entry of SIX (python3 -m cqcheck user --tape-clean: §6-equal to the C program, every tape rail 0 at
     exit; $CQCHECK_JOBS as cqcheck reads it); `--no-check` skips it, `--check-all` adds the entries outside SIX;
+  - with the §6 run, per entry of RESTORED: every tape rail 0 and the cells the C oracle disagrees on restored;
   - with the §6 run, each of MUTANTS (kh_init's lowered body mutated by hand) is rejected on a memory output.
 Outputs go to build/tests/eff-keep/out/.
 """
@@ -31,9 +32,14 @@ CHECKED = {"kept_store_undo.O1.ll": ["main"],
            "keep.O1.ll": ["ka_store", "ka_xor", "kb_stores", "kb_merge", "kc_overtaken", "kd_callee", "ke_loop",
                           "ke_addr", "kf_mem", "kh_init", "kg_result", "kh_loadstore", "ki_paths", "kj_addrload", "kk_classloop",
                           "kl_rec", "km_merge", "kn_notwin", "ko_loopcall", "kp_memmove", "kq_reg", "kr_image"],
-           "walk.O1.ll": ["w_fwd_undo", "w_fwd", "w_two_tapes", "w_nested"]}
-# every checked entry but w_fwd (forward only: its tape is not clean, by design) and kr_image (cq-5qbx7, a checker gap)
-SIX = {e for es in CHECKED.values() for e in es} - {"w_fwd", "kr_image"}
+           "walk.O1.ll": ["w_fwd_undo", "w_fwd", "w_two_tapes", "w_nested"],
+           "repoint.O1.ll": ["rp_undo", "rp_ctl_off", "rp_control", "rp_control_flip"]}
+# every checked entry but w_fwd (forward only: its tape is not clean, by design), kr_image (cq-5qbx7, a checker gap) and
+# rp_control_flip (cq-4to9o, a C-oracle gap: checked by RESTORED instead)
+SIX = {e for es in CHECKED.values() for e in es} - {"w_fwd", "kr_image", "rp_control_flip"}
+# entry -> what cqcheck user --tape-clean must say where the C oracle's inverse is not the adjoint: every tape rail 0, and
+# each cell the oracle disagrees on holds its value from before the region (R then cq_invert(R) is the identity).
+RESTORED = {"rp_control_flip": r"memory output (g differs at byte 0: ours 5|h differs at byte 0: ours 1) "}
 # The C oracle is not vacuous (with the §6 run): each mutant of kh_init's lowered body (old -> new, count 1) must FAIL
 # cqcheck user without --tape-clean, on a memory output: the cell is 9 before R, and only R's own slot puts it back.
 MUTANTS = [
@@ -181,6 +187,11 @@ def main() -> int:
                 c = user(probe, lowered, e, "--tape-clean")
                 if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
                     why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
+            if not a.no_check and e in RESTORED:
+                said = (lambda c: c.stdout + c.stderr)(user(probe, lowered, e, "--tape-clean"))
+                diffs = [l for l in said.splitlines() if " differs at " in l]
+                if "every one reads 0 at exit on every sample" not in said or not diffs or not all(re.search(RESTORED[e], l) for l in diffs):
+                    why.append("not restored with a clean tape: " + said.strip()[-2000:])
             failures += bool(why)
             print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
         for fn in re.findall(r"^define [^\n]*@(__cq_q_\w+_keep(?:_ctl)?)\(", text, re.M):

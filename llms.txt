@@ -51,8 +51,11 @@ the result back:
 - "Do, then undo" of code that overwrites quantum cells (`board[to] = pc`; a diffusion built from
   do_move/undo_move): run it in a tape region, `cq_tape_begin(1); do_move(m); cq_tape_end();`, and undo
   it as `cq_invert_begin(); cq_tape_begin(1); do_move(m); cq_tape_end(); cq_invert_end();`. Every run on
-  one tape must make the same stores (count, widths, order) or the program aborts; compute the
-  region's conditions from state it does not write; the undo cleans the branches where both runs ran
+  one tape must make the same stores (count, widths, order) or the program aborts; the undo is
+  the adjoint of the forward run's circuit, so conditions and pointers computed inside the region may come
+  from cells it overwrites (`st = &newSt`); a condition computed outside the region must be unchanged at the
+  undo, and the cells the region read must be as it left them; run a tape forward before its inverse (an
+  inverse run through a pointer with no forward run aborts); the undo cleans the branches where both runs ran
   under the same condition. Outside a tape region an overwriting store keeps a record qubit, as before.
   Indirect calls and separately lowered library functions inside a region do not use the tape.
 - `if` on a quantum condition runs both arms; phases, rotations and stores are controlled by it.

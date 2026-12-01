@@ -150,6 +150,9 @@ struct Plan {
   DenseSet<const Instruction *> claimed;
   DenseMap<const Instruction *, std::pair<Form *, unsigned>> earlyAt;   // emit the part ending at this step here
   DenseMap<const Instruction *, SmallVector<Form *, 1>> copyBefore, copyAfter;
+  DenseSet<const Instruction *> chainMembers;   // matchCellChain's values: the cell carries them
+  // Same cell: before this reader, a plain load of the cell (pointer) binds the chain value, in order.
+  DenseMap<const Instruction *, SmallVector<std::pair<const Instruction *, const Value *>, 1>> loadAt;
 };
 
 thread_local DenseMap<const Function *, std::unique_ptr<Plan>> plans;
@@ -256,6 +259,34 @@ bool sameCell(const Value *a, const Value *b) {
     if (ga->getOperand(i) != gb->getOperand(i))
       return false;
   return sameCell(ga->getPointerOperand(), gb->getPointerOperand());
+}
+
+// Rule 5 Distinct cells (owner 2026-12-01): one SSA base value, constant byte offsets, [off, off + size) disjoint. The
+// only compile-time distinction of cells: no alias analysis, no other base.
+bool distinctCells(const Value *p, uint64_t Sp, const Value *q, uint64_t Sq, const DataLayout &DL) {
+  auto base = [&](const Value *v, int64_t &off) {
+    off = 0;
+    while (auto *g = dyn_cast<GEPOperator>(v)) {
+      APInt o(DL.getIndexTypeSizeInBits(g->getType()), 0);
+      if (!g->accumulateConstantOffset(DL, o) || o.getSignificantBits() > 48)
+        return static_cast<const Value *>(nullptr);
+      off += o.getSExtValue();
+      v = g->getPointerOperand();
+    }
+    return v;
+  };
+  int64_t a, b;
+  const Value *bp = base(p, a), *bq = base(q, b);
+  return bp && bp == bq && (a + int64_t(Sp) <= b || b + int64_t(Sq) <= a);
+}
+
+// A change that writes a cell distinct from q's (Sq bytes) only: a plain store.
+bool changesOnlyDistinct(const Instruction &I, const Value *q, uint64_t Sq) {
+  auto *St = dyn_cast<StoreInst>(&I);
+  if (!St || St->isVolatile())
+    return false;
+  const DataLayout &DL = St->getDataLayout();
+  return distinctCells(St->getPointerOperand(), DL.getTypeStoreSize(St->getValueOperand()->getType()), q, Sq, DL);
 }
 
 // Does the store's value `stored` (of type T) hold v (at width U)?
@@ -624,13 +655,17 @@ bool needsSwapInTooEarly(LoweringContext &ctx, const Form &F) {
 // cell, a trunc (nuw) or zext view of such a value, a cq_theta or rule-6 update of one (a step: its gate on the cell at
 // its own position), and a phi of such values (a phi of pointers in the same block names each edge's cell): -O1 sinks
 // the arms' stores into a join, and LICM carries a promoted cell through a loop. The store of such a value to its cell
-// is no store. Every such value is read by the chain alone, the chain is one register on every path (no step, bus
-// access or memory version change between a value and its reader) and every path from a value reaches a reader.
+// is no store. The chain may start at the value a preceding store wrote to the cell (Readers: its own lowering is that
+// store's). The chain is one register on every path (no step and no change of the cell between a value and its reader;
+// a load is none, nor a change of a distinct cell) and every path from a value reaches a reader. Another reader of a
+// chain value reads one plain load of the cell taken at the first such reader.
 struct CellChain {
   LoweringContext &ctx;
+  const StoreInst &S;
   Type *T;
   MapVector<const Instruction *, const Value *> cellOf;   // member -> its cell's pointer, in discovery order
   SmallVector<std::pair<const Instruction *, Step>, 4> steps;
+  DenseMap<const Instruction *, const StoreInst *> start{};   // a member a preceding store wrote: the chain starts there
 
   bool visit(const Value *x, const Value *q) {
     auto *I = dyn_cast<Instruction>(x);
@@ -639,6 +674,35 @@ struct CellChain {
     if (auto it = cellOf.find(I); it != cellOf.end())
       return sameCell(it->second, q);
     cellOf[I] = q;
+    if (I->getType() == T)
+      for (const User *u : I->users())
+        if (auto *St = dyn_cast<StoreInst>(u); St && St != &S && St->getValueOperand() == I && !St->isVolatile() &&
+                                               !hostAccess(ctx, *St) && sameCell(St->getPointerOperand(), q)) {
+          start[I] = St;
+          return true;
+        }
+    // `zext (icmp ne y, z)` of a _Bool cell, y and z in {0, 1}: the step xor_i1 (rule 5 Width casts).
+    if (auto *cmp = dyn_cast<ICmpInst>(I); cmp && cmp->getPredicate() == CmpInst::ICMP_NE &&
+                                           cmp->getOperand(0)->getType() == T && T->isIntegerTy()) {
+      const DataLayout &DL = ctx.M.getDataLayout();
+      auto bit = [&](const Value *v) { return computeKnownBits(v, DL).countMaxActiveBits() <= 1; };
+      const Value *a = cmp->getOperand(0), *b = cmp->getOperand(1);
+      for (auto [y, z] : {std::pair{a, b}, std::pair{b, a}}) {
+        if (!isa<Instruction>(y) || !bit(y) || !bit(z))
+          continue;
+        Step st;
+        st.def = I;
+        st.prev = y;
+        st.a.op = "xor";
+        st.a.z = z;
+        size_t nm = cellOf.size(), ns = steps.size();
+        steps.push_back({I, st});
+        if (visit(y, q))
+          return true;
+        rollback(nm, ns);
+      }
+      return false;
+    }
     if (auto *L = dyn_cast<LoadInst>(I))
       return L->getType() == T && !L->isVolatile() && !hostAccess(ctx, *L) && sameCell(L->getPointerOperand(), q);
     if (auto *tr = dyn_cast<TruncInst>(I)) {
@@ -681,11 +745,17 @@ struct CellChain {
       steps.push_back({I, st});
       if (visit(y, q))
         return true;
-      while (cellOf.size() > nm)
-        cellOf.pop_back();
-      steps.resize(ns);
+      rollback(nm, ns);
     }
     return false;
+  }
+
+  void rollback(size_t nm, size_t ns) {
+    while (cellOf.size() > nm) {
+      start.erase(cellOf.back().first);
+      cellOf.pop_back();
+    }
+    steps.resize(ns);
   }
 };
 
@@ -695,9 +765,10 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
   Type *T = S.getValueOperand()->getType();
   if (!(T->isIntegerTy() || T->isFloatingPointTy()))
     return false;
-  CellChain cc{ctx, T, {}, {}};
+  CellChain cc{ctx, S, T, {}, {}};
   if (!cc.visit(S.getValueOperand(), S.getPointerOperand()) || cc.steps.empty())
     return false;
+  const uint64_t Sc = S.getDataLayout().getTypeStoreSize(T);
   auto stepOf = [&](const Instruction *I) -> const Step * {
     for (auto &s : cc.steps)
       if (s.first == I)
@@ -706,12 +777,72 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
   };
   SmallPtrSet<const Value *, 16> chain;
   for (auto &m : cc.cellOf) {
+    if (cc.start.count(m.first))
+      continue;   // lowered by its own store's construction
     if (p.claimed.count(m.first))
       return false;
     chain.insert(m.first);
   }
+  // A step under a branch on a chain value would be controlled by a copy of its own cell (in the same trip: a phi over a
+  // back edge carries an earlier trip's value).
   DominatorTree &DT = spine::shared(ctx).dt(*S.getFunction());
+  SmallPtrSet<const Value *, 16> seenCopy;
+  std::function<bool(const Value *)> readsCopy = [&](const Value *v) {
+    if (chain.count(v))
+      return true;
+    auto *I = dyn_cast<Instruction>(v);
+    if (!I || !seenCopy.insert(I).second)
+      return false;
+    if (auto *phi = dyn_cast<PHINode>(I);
+        phi && any_of(phi->blocks(), [&](const BasicBlock *b) { return DT.dominates(phi->getParent(), b); }))
+      return false;
+    return any_of(I->operands(), [&](const Use &u) { return readsCopy(u.get()); });
+  };
+  for (const BasicBlock &BB : *S.getFunction()) {
+    const Instruction *t = BB.getTerminator();
+    const Value *cond = nullptr;
+    if (auto *br = dyn_cast<BranchInst>(t); br && br->isConditional())
+      cond = br->getCondition();
+    else if (auto *sw = dyn_cast<SwitchInst>(t))
+      cond = sw->getCondition();
+    if (!cond || !readsCopy(cond))
+      continue;
+    if (isa<SwitchInst>(t))
+      return false;
+    for (auto &[def, st] : cc.steps)
+      if (predReads(ctx.preds().block(def->getParent()), Pred::atom(cond)))
+        return false;
+  }
+  // A change between a value and its reader: a step of the chain, or a change of a cell not distinct from the chain's.
+  auto change = [&](const Instruction &I, const Value *q, const Value *x) {
+    if (&I == &S)
+      return S.getValueOperand() != x;   // the chain's own store stores nothing
+    return any_of(cc.steps, [&](auto &s) { return s.first == &I; }) ||
+           (versionChange(ctx, I) && !changesOnlyDistinct(I, q, Sc));
+  };
+  SmallVector<std::pair<const Instruction *, const Instruction *>, 2> loads;   // (first other reader, chain value)
   for (auto &[x, q] : cc.cellOf) {
+    if (auto it = cc.start.find(x); it != cc.start.end()) {
+      // The chain starts at the preceding store's value: the cell holds it from that store to each chain reader.
+      const StoreInst *St = it->second;
+      for (const Use &u : x->uses()) {
+        auto *ui = cast<Instruction>(u.getUser());
+        if (!chain.count(ui))
+          continue;
+        if (const Step *st = stepOf(ui); st && st->prev != x)
+          return false;
+        const Instruction *at = ui;
+        if (auto *phi = dyn_cast<PHINode>(ui))
+          at = phi->getIncomingBlock(u)->getTerminator();
+        if (!DT.dominates(St, at) || cycleAvoiding(at->getParent(), St->getParent()))
+          return false;
+        SmallVector<const Instruction *, 4> between;
+        scanBetween(*St, *at, [&](const Instruction &I) { return &I != ui && change(I, q, x); }, between);
+        if (!between.empty())
+          return false;
+      }
+      continue;
+    }
     if (const Step *st = stepOf(x)) {
       // The step's address is there; its other operands do not read the chain (rule 6).
       if (auto *pq = dyn_cast<Instruction>(q); pq && !DT.dominates(pq, x))
@@ -721,10 +852,20 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
       if (other && readsAny(other, chain, seen))
         return false;
     }
+    const Instruction *first = nullptr;   // the first other reader: it dominates the others
     for (const Use &u : x->uses()) {
       auto *ui = dyn_cast<Instruction>(u.getUser());
-      if (!ui || (ui != &S && !chain.count(ui)))
+      if (!ui)
         return false;
+      if (ui != &S && !chain.count(ui)) {
+        // Another reader reads a plain load of the cell, taken at the first such reader.
+        if (isa<PHINode>(ui))
+          return false;
+        if (auto *pq = dyn_cast<Instruction>(q); pq && !DT.dominates(pq, ui))
+          return false;
+        if (!first || DT.dominates(ui, first))
+          first = ui;
+      }
       if (const Step *st = stepOf(ui); st && st->prev != x)
         return false;   // the chain is a step's other operand
       const Instruction *at = ui;
@@ -734,11 +875,15 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
       if (cycleAvoiding(at->getParent(), x->getParent()))
         return false;
       SmallVector<const Instruction *, 4> between;
-      scanBetween(*x, *at, [&](const Instruction &I) {
-        return &I != ui && (busAccess(ctx, I) || stepOf(&I));
-      }, between);
+      scanBetween(*x, *at, [&](const Instruction &I) { return &I != ui && change(I, q, x); }, between);
       if (!between.empty())
         return false;
+    }
+    if (first) {
+      for (const User *u : x->users())
+        if (u != &S && u != first && !chain.count(u) && !DT.dominates(first, cast<Instruction>(u)))
+          return false;
+      loads.push_back({first, x});
     }
     // Every path from x reaches a reader of x (a load leaves the cell as it was).
     if (isa<LoadInst>(x))
@@ -786,7 +931,12 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
     p.forms.push_back(std::move(F));
   }
   for (auto &m : cc.cellOf)
-    p.claimed.insert(m.first);
+    if (!cc.start.count(m.first)) {
+      p.claimed.insert(m.first);
+      p.chainMembers.insert(m.first);
+    }
+  for (auto &[r, x] : loads)
+    p.loadAt[r].push_back({x, cc.cellOf.lookup(x)});
   p.claimed.insert(&S);
   if (auto *pp = dyn_cast<PHINode>(S.getPointerOperand()); pp && pp->hasOneUse())
     p.claimed.insert(pp);   // the steps address each edge's pointer
@@ -836,8 +986,8 @@ Plan &plan(LoweringContext &ctx) {
       SmallVector<const Use *, 2> r;
       for (const Use &u : v->uses()) {
         const User *x = u.getUser();
-        if (x == next || x == F.S || isNextFirst(x))
-          continue;
+        if (x == next || x == F.S || isNextFirst(x) || p->chainMembers.count(dyn_cast<Instruction>(x)))
+          continue;   // a cell chain's value starting at this store reads the cell
         r.push_back(&u);
       }
       return r;
@@ -887,7 +1037,7 @@ Plan &plan(LoweringContext &ctx) {
       SmallVector<const Use *, 2> r = rest(F.steps[i].def, i);
       if (i == n - 1 && F.zext)
         for (const Use &u : F.zext->uses())
-          if (u.getUser() != F.S && !isNextFirst(u.getUser()))
+          if (u.getUser() != F.S && !isNextFirst(u.getUser()) && !p->chainMembers.count(dyn_cast<Instruction>(u.getUser())))
             r.push_back(&u);
       if (r.empty())
         continue;
@@ -934,7 +1084,7 @@ Plan &plan(LoweringContext &ctx) {
       SmallVector<const Use *, 2> r = rest(F.steps[e].def, e);
       if (e + 1 == n && F.zext)
         for (const Use &u : F.zext->uses())
-          if (u.getUser() != F.S)
+          if (u.getUser() != F.S && !p->chainMembers.count(dyn_cast<Instruction>(u.getUser())))
             r.push_back(&u);
       bool early = any_of(r, [&](const Use *u) { return !afterStore(ctx, *F.S, *u); });
       if (early)
@@ -1216,6 +1366,8 @@ bool hasReader(const Form &F, const Value *v, const Plan &P) {
     if (u == F.S || u == F.zext)
       continue;
     if (auto *I = dyn_cast<Instruction>(u)) {
+      if (P.chainMembers.count(I))
+        continue;
       bool chain = any_of(F.steps, [&](const Step &st) { return st.def == I || is_contained(st.arms, I); });
       if (chain)
         continue;
@@ -1240,7 +1392,7 @@ void bindReaders(LoweringContext &ctx, const Form &F, const Plan &P, unsigned e,
   if (e + 1 == F.steps.size() && F.zext)
     for (const Use &u : F.zext->uses()) {
       const User *x = u.getUser();
-      if (x == F.S)
+      if (x == F.S || P.chainMembers.count(dyn_cast<Instruction>(x)))
         continue;
       bool step = false, next = false;
       for (const std::unique_ptr<Form> &o : P.forms) {
@@ -1584,6 +1736,9 @@ bool inPlaceBefore(LoweringContext &ctx, Instruction &I) {
   if (I.getFunction() != ctx.S.F)
     return false;
   Plan &P = plan(ctx);
+  if (auto it = P.loadAt.find(&I); it != P.loadAt.end())
+    for (auto &[x, q] : it->second)   // rule 5 Same cell: another reader of a chain value
+      spine::bindOperand(ctx, x, Operand{emitLoad(ctx, x->getType(), address(ctx, q)), true});
   if (auto it = P.copyBefore.find(&I); it != P.copyBefore.end())
     for (Form *F : it->second)
       takeCopy(ctx, *F, I);
