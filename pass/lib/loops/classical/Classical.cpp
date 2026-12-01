@@ -1740,8 +1740,9 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     planRegionCase3(L);
   if (outermost && !inTrip && c == Case::ClassicalBound)
     planRegionRegisters(L);
-    if (c != Case::ClassicalBoundQuantumExit)
-      planRuleSixMerges(L);
+  // Every loop but a case-3 one plans its merges, nested and in-trip ones included (as since 64b9db0d0).
+  if (c != Case::ClassicalBoundQuantumExit)
+    planRuleSixMerges(L);
 
   // Entry: the trip predicate, the seeds.
   unsigned seedScope = 0;
