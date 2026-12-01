@@ -2161,7 +2161,7 @@ void ruleSixRetry(LoweringContext &ctx) {
       for (const Use *u : uses) {
         auto *ui = cast<Instruction>(u->getUser());
         if (Value *ur = boundRail(ui); ur && ruleFiveGarbageRail(sh, ur))
-          unimplemented("spine: rule 6 on a register read back through a slot cell at a run-time index by a "
+          noteUnbuilt("spine: rule 6 on a register read back through a slot cell at a run-time index by a "
                         "computation rule 5 uncomputes (its _unc re-reads the cell after the clean-up; cq-8101)",
                         ui);
         if (auto *uh = dyn_cast_or_null<Instruction>(boundRail(ui)))

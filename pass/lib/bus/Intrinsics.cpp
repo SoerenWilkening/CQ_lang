@@ -452,8 +452,7 @@ void lowerMemIntrinsic(LoweringContext &ctx, MemIntrinsic &MI) {
   auto *T = dyn_cast<MemTransferInst>(&MI);
   auto *TI = dyn_cast<MemCpyInlineInst>(&MI);
   if (!T && !TI)
-    report_fatal_error("cq: unimplemented: bus: a memory intrinsic that is neither a set nor a transfer",
-                       /*gen_crash_diag=*/false);
+    internalError("bus: a memory intrinsic that is neither a set nor a transfer (LLVM 19 has no other)", &MI);
   const Value *origSrc = T ? T->getRawSource() : TI->getRawSource();
   CopySpec s;
   s.dst = dst;

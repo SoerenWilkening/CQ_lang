@@ -329,16 +329,13 @@ class Evaluate(unittest.TestCase):
         self.assertTrue(any("evaluator crashed" in r for r in v.reasons))
 
     def test_no_lowered_module(self):
-        v = report.evaluate(EX04, None, "both", lower_error="cq-lower exited 1: cq: unimplemented: x")
+        v = report.evaluate(EX04, None, "both", lower_error="cq-lower exited 1: cq: internal error: x")
         self.assertEqual((v.s6, v.c_oracle, v.verifier, v.diff_lines), ("error", "error", "error", None))
 
-    def test_unbuilt_verifier_is_error(self):
+    def test_verifier_verdict(self):
         self.assertTrue(Path(os.environ["CQ_PLUGIN"]).exists(), "build the plugin first")
         st, why = report.verify(EX04.reference)
-        if "unimplemented" in why:
-            self.assertEqual(st, "error")
-        else:
-            self.assertIn(st, ("pass", "fail"))
+        self.assertIn(st, ("pass", "fail"))
 
 
 class SampleGaps(unittest.TestCase):

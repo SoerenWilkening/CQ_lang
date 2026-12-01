@@ -284,7 +284,7 @@ private:
   // included, outside its classical domain and drop the conjunct from every control.
   void requireFact(const BasicBlock *b) {
     if (!(curFact & !cfOf(ctx.preds().block(b))).isBottom())
-      unimplemented("loops-classical: a block of a classically bounded loop body whose classical guard (rule 8: "
+      noteUnbuilt("loops-classical: a block of a classically bounded loop body whose classical guard (rule 8: "
                     "the classical factor of its predicate, a classical conjunct of a quantum arm condition) the "
                     "trip does not establish (a classical guard inside a trip is not built yet)",
                     &*b->getFirstNonPHIOrDbg());
@@ -1356,11 +1356,11 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     }
   }
   if (!mx && (!exits::liveExiting(L) || !exitB))
-    unimplemented("loops-classical: a rule-14 loop with more than one exiting block or exit block",
-                  header->getTerminator());
+    noteUnbuilt("loops-classical: a rule-14 loop with more than one exiting block or exit block",
+                header->getTerminator());
   if (c3 && !mx && exits::liveExiting(L) != latch)
-    unimplemented("loops-classical: a quantum exit test that is not the latch's (rule 14 case 3)",
-                  exits::liveExiting(L)->getTerminator());
+    noteUnbuilt("loops-classical: a quantum exit test that is not the latch's (rule 14 case 3)",
+                exits::liveExiting(L) ? exits::liveExiting(L)->getTerminator() : header->getTerminator());
   auto inUnit = [&](const BasicBlock *b) { return UX.contains(L, b); };
   // cq-j5mq: several classical exit edges into one exit block (a `break` on a classical test): each edge is a real
   // branch to T. The exit block's phis are bound at T, over the edges. Several live exit blocks are this form too when one
@@ -1409,7 +1409,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
                 xreads.push_back(&I);
               continue;
             }
-            unimplemented("loops-classical: a value of a multi-exit case-3 loop read after it other than by a "
+            noteUnbuilt("loops-classical: a value of a multi-exit case-3 loop read after it other than by a "
                           "phi of its continuation or a scalar read C dominates",
                           &I);
           }
@@ -1592,7 +1592,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         }
     auto *lbr = dyn_cast<BranchInst>(latch->getTerminator());
     if (!lbr)
-      unimplemented("loops-classical: a multi-exit case-3 loop whose latch test is quantum", latch->getTerminator());
+      noteUnbuilt("loops-classical: a multi-exit case-3 loop whose latch test is quantum", latch->getTerminator());
     // A quantum latch test is a quantum exit of the trip (e = a & f, the back edge taken under a & NOT f): the
     // classical bound is tested at the header (cq-nqa6, 117), or is a classical disjunct of the latch's own test or
     // of the header's (mixedDs above). Its back edge is the classical branch on the bound's disjuncts (at the latch)
@@ -1636,7 +1636,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
                                                          !(isa<PHINode>(ui) && ui->getParent() == UX.cont)) {
             if (isa<PHINode>(ui) || !mxDT->dominates(UX.cont, ui->getParent()) ||
                 !(I.getType()->isIntegerTy() || I.getType()->isFloatingPointTy()))
-              unimplemented("loops-classical: a value of a case-3 loop's exit arm read after the loop other than by a "
+              noteUnbuilt("loops-classical: a value of a case-3 loop's exit arm read after the loop other than by a "
                             "phi of its continuation or a scalar read C dominates",
                             &I);
             if (!is_contained(xreads, &I))
@@ -1671,7 +1671,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         }
       for (unsigned i = 0; i < P.getNumIncomingValues(); ++i)
         if (!inUnit(P.getIncomingBlock(i)) && !(ctx.preds().edge(P.getIncomingBlock(i), UX.cont) & hb).isBottom())
-          unimplemented("loops-classical: a phi joining a case-3 loop's exits with an incoming from outside the loop "
+          noteUnbuilt("loops-classical: a phi joining a case-3 loop's exits with an incoming from outside the loop "
                         "on an edge that does not exclude the loop",
                         &P);
       cphis.push_back({&P});
@@ -1903,7 +1903,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     for (const Instruction *v : liveOut)
       if (!nextOf.count(v)) {
         if (!(v->getType()->isIntegerTy() || v->getType()->isFloatingPointTy()))
-          unimplemented("loops-classical: a non-scalar value read after a case-3 loop", v);
+          noteUnbuilt("loops-classical: a non-scalar value read after a case-3 loop", v);
         RailType w = railOf(v->getType());
         capInits.push_back(seed(Constant::getNullValue(irTypeOf(ctx.M.getContext(), w)), w));
       }
@@ -2907,7 +2907,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         };
         leaves(p.getType());
         if (leafTys.size() != fields[0].size())
-          unimplemented("pred: a merge of a composite with a packed integer leaf (cq-0umd: its field widths are not "
+          noteUnbuilt("pred: a merge of a composite with a packed integer leaf (cq-0umd: its field widths are not "
                         "recorded)", &p);
         SmallVector<Operand, 4> out;
         for (unsigned k = 0; k < fields[0].size(); ++k) {
@@ -3639,7 +3639,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
     // ret and unreachable end no block of a loop (no successor); callbr is inline asm (rule 27); the EH pads
     // come from no C translation unit.
     if (isa<CallBrInst>(t))
-      unimplemented("loops-classical: asm goto (callbr) in a loop: inline asm (rule 27) waits for its CQ_spec example "
+      noteUnbuilt("loops-classical: asm goto (callbr) in a loop: inline asm (rule 27) waits for its CQ_spec example "
                     "(build step 3)",
                     t);
     internalError("loops-classical: a loop body terminator other than br, switch or computed goto", t);
@@ -3847,7 +3847,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         exits::Unit SU = exits::unitOf(*sl);
         BasicBlock *C = SU.cont;
         if (!C || !L.contains(C))
-          unimplemented("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
+          noteUnbuilt("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
         Value *trip = c3 ? static_cast<Value *>(aPhi) : outerTrip;
         Pred hp = qp(b);
         Value *f = hp.isTop() ? nullptr : ctx.preds().flag(ctx, hp);
@@ -3948,7 +3948,7 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       exits::Unit SU = exits::unitOf(*sl);
       BasicBlock *sx = SU.multi() ? SU.cont : exits::liveExit(*sl);
       if (!sx || !L.contains(sx))
-        unimplemented("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
+        noteUnbuilt("loops-classical: a sub-loop that leaves its parent loop", sl->getHeader()->getTerminator());
       if (!c3 && sc == Case::ClassicalBound && (anyReal || anyLin) && sl->getExitingBlock() && SU.abort.empty() &&
           tripLocal(*sl, L)) {
         // A trip-local sub-loop (176): its own unit, entered from the segment just opened at its header. cq-54tjb: a header
@@ -4433,7 +4433,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
       o->eraseFromParent();
     }
   if (!pendSet.empty())
-    unimplemented("loops-classical: a classical branch nested in a quantum arm of a trip whose region does not close at one join before other linearized code of the trip runs (its arms leave toward several blocks, or the other quantum arm holds code still to walk): the rejoin of a classical region inside an arm is not built", &*(*pendSet.begin())->begin());  if (cur)
+    noteUnbuilt("loops-classical: a classical branch nested in a quantum arm of a trip whose region does not close at one join before other linearized code of the trip runs (its arms leave toward several blocks, or the other quantum arm holds code still to walk): the rejoin of a classical region inside an arm is not built", &*(*pendSet.begin())->begin());
+  if (cur)
     internalError("loops-classical: the trip walk ended with an open block", latch ? latch->getTerminator() : header->getTerminator());
 
   // Back edges.

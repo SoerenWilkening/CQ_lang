@@ -298,7 +298,7 @@ void caseGuardedHeader() {
   expectCount(c, b, R"(\bret i32)", 1);
 }
 
-// Runs the lowering in a forked child and expects it to stop with cq: unimplemented naming cq-qjm9
+// Runs the lowering in a forked child and expects the cq: note: unbuilt line naming cq-qjm9
 // and printing the exit block's phi (rx matches it).
 void expectUnimplemented(const std::string &c, const char *ir, const std::string &phiRx) {
   int pfd[2];

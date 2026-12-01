@@ -289,7 +289,7 @@ static Class classifyBase(const CallBase &CB, const TaintInfo &T, const Speciali
       for (const Use &u : CB.args())
         qMem = qMem || nonClassicalObject(T, S, u.get());
       if (qMem)
-        unimplemented("spine: calls::classify: a defined noreturn function called with a non-classical-object "
+        noteUnbuilt("spine: calls::classify: a defined noreturn function called with a non-classical-object "
                       "argument (rule 16)",
                       &CB);
       return Class::Classical;

@@ -6,9 +6,9 @@
    text is the retired memory model): pass/include/cq/*.h and checker/rt/cqe.h name no retired symbol, Bus.h declares
    the bus API, and the dataclass fields of checker/cqcheck/contracts.py equal cq-arch's (read live from beads, `bd
    show cq-arch --json`, unless --arch-json names a saved copy).
-3. `opt -passes=cq-lower` on every example `.O1.ll` (counted from the directory) either exits 0 with an
-   output that passes `opt -passes=verify` and `opt -passes=cq-verify`, or exits non-zero with
-   `cq: unimplemented: <module>: <function>` and writes no output file and nothing to stdout.
+3. `opt -passes=cq-lower` on every example `.O1.ll` (counted from the directory) exits 0 with an output that
+   passes `opt -passes=verify` and `opt -passes=cq-verify`. The pass never declines a shape (owner 2026-12-01,
+   CLAUDE.md "Internal errors, never declines"): any non-zero exit is a failure.
 4. A module with no CQ.h call, no root list and no __cq_q_* declaration (rulings Q2) comes out byte-identical (.ll and .bc, with and without the K flags) to
    the same opt run with no pass: the identity is the pass's, opt's reader and writer are not measured.
 5. The early exit tests calls, not uses (owner ruling 2 on cq-arch, bead cq-bym):
@@ -20,7 +20,6 @@ Usage: check_scaffold.py --plugin build/pass/libCQLower.so [--opt OPT] [--clang 
 Exit 0 only when every check holds; every failure is printed.
 """
 import argparse
-import collections
 import concurrent.futures
 import importlib.util
 import json
@@ -34,7 +33,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LLVM = Path("/usr/local/opt/llvm@19/bin")
-UNIMPL = re.compile(r"^LLVM ERROR: cq: unimplemented: ([a-z][a-z0-9-]*): (\S.*)$", re.M)
 
 failures = []
 
@@ -127,8 +125,7 @@ def check_headers(desc):
 
 
 # ---------------------------------------------------------------------------------------------
-# 3. Every example lowers to a verified module, or stops at cq: unimplemented with no output
-#    (orchestrator decision on cq-ta8u)
+# 3. Every example lowers to a verified module (no decline: owner 2026-12-01)
 
 
 def run_example(opt, plugin, ll, tmp):
@@ -150,8 +147,7 @@ def check_examples(opt, plugin, spec):
     dirs = sorted(p for p in (Path(spec) / "examples").iterdir() if p.is_dir())
     if len(examples) != len(dirs):
         fail(f"{len(dirs)} example directories but {len(examples)} .O1.ll files")
-    msgs = collections.Counter()
-    lowered, unimpl, bad_names = 0, 0, []
+    lowered, bad_names = 0, []
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
         for r in ex.map(lambda e: run_example(opt, plugin, e, tmp), examples):
             name, err, bad = r["ll"].parent.name, r["stderr"], []
@@ -171,24 +167,10 @@ def check_examples(opt, plugin, spec):
                 else:
                     lowered += 1
                 continue
-            m = UNIMPL.search(err)
-            if not m:
-                bad.append(f"exit {r['rc']} without 'cq: unimplemented: <module>: <function>': {err.strip()[:200]!r}")
-            if r["wrote"]:
-                bad.append("output file written")
-            if r["stdout"]:
-                bad.append("stdout not empty")
-            if bad:
-                fail(f"{name}: " + "; ".join(bad))
-                bad_names.append(name)
-            else:
-                unimpl += 1
-                msgs[f"{m.group(1)}: {m.group(2)}"] += 1
+            fail(f"{name}: exit {r['rc']}: {err.strip()[:200]!r}")
+            bad_names.append(name)
     print(f"examples: {len(examples)} total: {lowered} lowered (verify + cq-verify clean), "
-          f"{unimpl} cq: unimplemented with no output, {len(bad_names)} failure(s)"
-          + (f": {' '.join(sorted(bad_names))}" if bad_names else ""))
-    for k, v in sorted(msgs.items()):
-        print(f"    {v:4d}  cq: unimplemented: {k}")
+          f"{len(bad_names)} failure(s)" + (f": {' '.join(sorted(bad_names))}" if bad_names else ""))
 
 
 # ---------------------------------------------------------------------------------------------
