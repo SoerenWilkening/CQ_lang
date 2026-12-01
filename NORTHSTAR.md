@@ -33,10 +33,12 @@ unconditionally, a rail that cannot be cleaned stays allocated, and a function w
 declared clone that the link resolves. If the program then computes something its author did not
 intend, that is the author's responsibility, never a reason to refuse it.
 
-An IR shape the pass cannot lower yet is an internal compiler error: an assertion or
-`report_fatal_error`, a non-zero exit, nothing emitted, a failing test, a bug to fix. That is a state
-of the compiler, never a verdict on the program. "Every program lowers" is reached by construction
-(principle 2), not by a fallback.
+An IR shape the pass cannot lower yet does not stop the pass: the code behind the site runs on, at
+most with a non-fatal one-line note naming the site, and the structural verifier, a crash or the §6
+checker judges the result. A violated internal invariant is an internal compiler error
+(`report_fatal_error`, a non-zero exit, nothing emitted). Either is a failing test and a bug to fix:
+a state of the compiler, never a verdict on the program. "Every program lowers" is reached by
+construction (principle 2), not by a fallback.
 
 **2. Never emit a circuit that is not the spec's.**
 

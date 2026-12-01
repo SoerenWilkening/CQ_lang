@@ -141,3 +141,8 @@ Your own simulator or hardware compiler replaces either one by defining the same
 | [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md) | Existing projects lowered unchanged (musl, GSL, SQLite, GMP, GLPK, TinyCC, TinyEMU, Stockfish), lowering times and gate counts. |
 | [`spec/`](spec/) | The specification: `CQ.h`, `CONSTRUCTION_RULES.md` (normative), `BACKEND_ABI.md` (what a backend implements). |
 | [`NORTHSTAR.md`](NORTHSTAR.md), [`CLAUDE.md`](CLAUDE.md) | Goals and principles; how to work on the compiler. |
+
+## License
+
+Apache License 2.0 with LLVM Exceptions, see [`LICENSE`](LICENSE). `softfloat/upstream` is Berkeley SoftFloat
+under its own BSD license (`softfloat/LICENSE.txt`); the bundle bodies taken from musl are MIT-licensed.

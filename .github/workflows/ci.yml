@@ -1,0 +1,13 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    # Intel runner: the corpus triple is x86_64-apple-macosx and brew's prefix is /usr/local.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install llvm@19 ninja
+      - run: python3 tools/spec_lock.py
+      - run: cmake -S . -B build -G Ninja
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -j4
