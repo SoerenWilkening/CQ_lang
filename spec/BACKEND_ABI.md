@@ -204,7 +204,11 @@ cross this ABI.
   handle operand and cleared by the same X gates, or the constant is folded into the gate list:
   a CX from a known bit is X or nothing, a CCX with one known control is CX or nothing. Both
   are the same unitary.
-- *`_unc`* is the gate list of its forward form (the same XOR map).
+- *`_unc`* is the gate list of its forward form (the same XOR map), or any gate list that takes
+  an o holding the forward's result to `|0⟩`: that o holds f(args) is the `_unc`'s precondition, so
+  a backend may undo an AND onto a result bit by measurement (`and__adj`, no T state) instead of
+  recomputing it. On any other o such an `_unc` is undefined. Replayed inside an inverted region
+  (`invert_begin`/`end`) an `_unc` and a forward are both the XOR map.
 - *`_controlled`* exists for core gates only, never for a template. Each gate takes the
   control: X → CX, CX → CCX, CCX → three CCX over one ancilla that returns to 0 (BJ
   `src/controlled.jl:controlled`, `promote_gate!`).
