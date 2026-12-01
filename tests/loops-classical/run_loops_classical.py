@@ -204,6 +204,9 @@ MID_ABORT = ["ma_sum"]
 # cq-6ce8r (CR rules 9, 14 case 3): the latch test behind a switch case that falls through into an exiting case.
 FALL_EXIT_PROBE = PROBES / "fall_exit.O1.ll"
 FALL_EXIT = ["fe_fall"]
+# cq-cd38g (CR rules 6, 14 case 1): three classical exits of a loop carrying a rail, only one returns it.
+EXIT_DEAD_PROBE = PROBES / "exit_dead.O1.ll"
+EXIT_DEAD = ["f"]
 # cq-0u5ti (CR rules 8, 9, 14 case 3): a case-3 sub-loop's exit arm also entered from the outer header by a quantum edge only.
 C3_TAIL_PROBE = PROBES / "c3_tail.O1.ll"
 C3_TAIL = ["ct_skip"]
@@ -326,13 +329,13 @@ def main() -> int:
     ap.add_argument("--plugin", required=True)
     ap.add_argument("--opt", required=True)
     ap.add_argument("--entry", action="append", help="check only these entries of loops.O1.ll")
-    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup"],
+    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead"],
                     help="run only these probe groups (default: all)")
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "loops-classical" / "out"
     out.mkdir(parents=True, exist_ok=True)
     failures = 0
-    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup"]))
+    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead"]))
     groups = []
     if "loops" in want:
         groups.append((PROBE, a.entry or ENTRIES))
@@ -375,6 +378,7 @@ def main() -> int:
                                  ("abort_cover", ABORT_COVER_PROBE, ABORT_COVER),
                                  ("mid_abort", MID_ABORT_PROBE, MID_ABORT),
                                  ("fall_exit", FALL_EXIT_PROBE, FALL_EXIT),
+                                 ("exit_dead", EXIT_DEAD_PROBE, EXIT_DEAD),
                                  ("c3_tail", C3_TAIL_PROBE, C3_TAIL),
                                  ("switch_dead", SWITCH_DEAD_PROBE, SWITCH_DEAD),
                                  ("r6inplace", R6INPLACE_PROBE, list(R6INPLACE)),

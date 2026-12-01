@@ -47,12 +47,12 @@ The five functions over that limit were lowered on their own with a limit of 20 
 2026-11-25, with rule 6's in-place update.
 
 "Lowers" means the pass produced a module that passes its structural verifier. The lowered
-libraries are not checked against the C programs: the checker runs programs, and the reduced cases
-under `experiments/repro-round*/` are what it has run. Two of them are known faults:
-`repro-round8/asrt5.c` (a wrong result: an assert on a classical condition in the body of a loop with
-a quantum exit tested at its header) and `repro-round8/exitdead_leak.c` (a rail left live at exit).
-A third is in SoftFloat: `fma` with only some operands quantum lowers to a version that reads an
-invalid register (`experiments/arrangements/partial/fma_q1.linked.ll`); no float template calls it.
+libraries are not checked against the C programs: the checker runs programs, and what it has run
+from these projects are reduced cases cut from them. Three faults found that way are fixed (2026-11-26):
+a wrong result for an assert on a classical condition in the body of a loop with a quantum exit tested
+at its header (cq-uepm8, cq-p1olk), a rail left live at exit by a classical loop carrying a quantum value
+with three exits (cq-cd38g), and SoftFloat `fma` with only some operands quantum reading an invalid
+register (cq-dcw0i). Each case passed the checker on about 2,180 samples when its bead was closed.
 
 TinyEMU (`experiments/tinyemu/`: `build.sh`, then `build_lib.sh`) is the whole emulator without SDL and
 the network filesystem: the RISC-V CPU at 32, 64 and 128 bits, its software floating point, the PC and

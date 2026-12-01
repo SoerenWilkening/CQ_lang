@@ -1,8 +1,7 @@
 #!/bin/zsh
 # The variadic root: a rail fixed actual (va_prog, 10_t + block) and a rail only among the variadic actuals (va_prog2,
 # all-ones 110_t + block).
-T=${0:A:h}
-W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
+T=${0:A:h}; W=${T:h:h}
 cd $T
 export LIB=va_lib ROOTS='vsum\n'
 for P in va_prog va_prog2; do

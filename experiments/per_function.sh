@@ -4,7 +4,7 @@
 # lowered-library roots, so a call stays a call and one function's error does not hide another's.
 # 6 at a time, 120 s each.
 set -eu
-IN=$1; OUT=$2; PLUGIN=${3:-$(cd "$(dirname "$0")/.." && pwd)/build-fast/pass/libCQLower.so}
+IN=$1; OUT=$2; PLUGIN=${3:-$(cd "$(dirname "$0")/.." && pwd)/build/pass/libCQLower.so}
 L=${CQ_LLVM_BIN:-/usr/local/opt/llvm@19/bin}
 E=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$OUT/f"

@@ -1,10 +1,9 @@
 #!/bin/zsh
 # build.sh <tag> <cq build dir> <gates: replay|count>: the library and the program with that build's plugin, linked with the
-# backend built in ../backend; runs it. Outputs in out/<tag>-<gates>/.
+# replay backend in ../lib/backend-replay; runs it. Outputs in out/<tag>-<gates>/.
 set -eu
-T=${0:A:h}; S=${T:h}
-W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
-SF=/Users/sorenwilkening/Desktop/Projects/CQ_lang/softfloat/build
+T=${0:A:h}; S=${T:h}; W=${S:h}
+SF=$W/softfloat/build
 O=$T/out/${PROG:-prog}-$1-$3; mkdir -p $O
 export CQ_BUILD_DIR=$2
 printf "${ROOTS:-sum_to\naxpb\nmix7\nhorner\n}" > $O/lib.roots

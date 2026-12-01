@@ -1,7 +1,6 @@
 #!/bin/zsh
 # A library function called through a function pointer the program took (native address) with a quantum actual.
-T=${0:A:h}
-W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
+T=${0:A:h}; W=${T:h:h}
 cd $T
 export LIB=qlib ROOTS='evaluate\nsum\n' PROG=fptr
 /usr/local/opt/llvm@19/bin/clang -O1 -DNATIVE fptr.c qlib.c -o native_fptr

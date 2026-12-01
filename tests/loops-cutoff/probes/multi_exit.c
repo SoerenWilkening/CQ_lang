@@ -1,7 +1,7 @@
 /* tests/loops-cutoff multi-exit probes (A-loops, wave 2a round 7): CR rule 14 loops with several live exits, an exit
  * into an effect-free dead end, walked pointers (an affine induction is not carried, f981c89) and a clone's _b bound.
  * Each entry is checked §6 against its own C program (cqcheck user). Regenerate multi_exit.O1.ll:
- * clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -I ../../../../CQ_spec multi_exit.c -o multi_exit.O1.ll */
+ * clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -I ../../../spec multi_exit.c -o multi_exit.O1.ll */
 #include "CQ.h"
 /* memcmp's loop over local slot arrays: a K-loop exiting on a mismatch (header) and on the length (latch). */
 int me_cmp(unsigned x0, double tx, unsigned char u0, double tu, unsigned char v0, double tv) {

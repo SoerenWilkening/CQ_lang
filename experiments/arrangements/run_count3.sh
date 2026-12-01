@@ -1,7 +1,6 @@
 #!/bin/zsh
 # run_consequences.sh for qcount3 alone.
-T=${0:A:h}
-W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
+T=${0:A:h}; W=${T:h:h}
 CL=/usr/local/opt/llvm@19/bin/clang
 cd $T
 export LIB=qlib ROOTS='evaluate\nsum\n'
@@ -11,7 +10,4 @@ for P in qcount3; do
   echo "-- new replay"; PROG=$P zsh build.sh new $W/build replay
   echo "   calls in main:"; awk '/^define .*@main\(/,/^}/' out/$P-new-replay/prog.ll | grep -o "call [^@]*@[a-z_0-9]*\(evaluate\|sum\)[a-z_0-9]*(" | sort | uniq -c
 done
-for b in new:build ref:build-m7; do
-  echo "== qcount $b count"; PROG=qcount3 zsh build.sh ${b%%:*} $W/${b#*:} count
-  [ ${b%%:*} = ref ] && { PROG=qcount3 zsh build.sh ref $W/build-m7 replay; awk '/^define .*@main\(/,/^}/' out/qcount3-ref-replay/prog.ll | grep -o "call [^@]*@[a-z_0-9]*sum[a-z_0-9]*(" | sort | uniq -c; }
-done
+echo "== qcount3 new count"; PROG=qcount3 zsh build.sh new $W/build count

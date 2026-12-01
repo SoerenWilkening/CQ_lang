@@ -578,6 +578,10 @@ CASES = [
       r"call void @__cq_q_ext_1_t_unc\(i32 %5, i32 %0, i32 %4\)"]),
     # Rule 27 (owner ruling 2026-11-20): a listed function called with every actual classical is its C call when nothing in
     # the module can make a cell QUANTUM, and the all-zero declared clone when a rail is stored. "lower": as above.
+    # cq-ec8ga (rule 27): the call uses the listed clone whose mask matches its actuals (only s quantum: 001), not the
+    # all-quantum one. "lower": g has no body for the C oracle.
+    ("declared_mask", "lm", [f"-cq-roots={PROBES / 'declared_mask.roots'}"], "lower",
+     [r"call i32 @__cq_q_g_001_t\(ptr @D, i64 4, i32 %\d+, i32 4\)"]),
     ("declared_classical", "c", [f"-cq-roots={PROBES / 'declared_classical.roots'}"], "lower",
      [r"tail call i64 @ext_sum\(ptr noundef nonnull @A, i64 noundef %\d+\)", r"\A(?![\s\S]*@__cq_q_ext_sum_00_t\()"]),
     ("declared_classical_mem", "cm", [f"-cq-roots={PROBES / 'declared_classical.roots'}"], "lower",

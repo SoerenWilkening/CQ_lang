@@ -3,7 +3,7 @@
  * and the trip objects (fatptr R1), its tag advanced by select on the trip predicate; a store into a cell of the
  * trip's fresh block is unguarded (mem-slots freshCell: the old content is undef). Each entry is checked §6
  * against its own C program (cqcheck user). Regenerate trip_objects.O1.ll:
- * clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -I ../../../../CQ_spec trip_objects.c -o trip_objects.O1.ll */
+ * clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -I ../../../spec trip_objects.c -o trip_objects.O1.ll */
 #include <stdlib.h>
 #include "CQ.h"
 /* 91's heap_in_loop. */
