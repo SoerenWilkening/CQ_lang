@@ -389,18 +389,22 @@ void emitKeptStore(LoweringContext &ctx, Type *T, Operand addr, Operand value, b
     v = seed;
   }
   Value *m = mem(ctx);
+  // cq-4xyix (CR rule 5 Tape region): inside a tape region the store is a gate under its control and nothing else: its
+  // value and control rails are not kept, each follows its producer (the store is one of its readers), a seed is freed
+  // after it. No X bracket keeps an atom: the store reads the flag itself.
+  bool tape = spine::tapeAt(ctx);
   // Rule 8: the false edge is an X bracket on the flag, which rule 5 keeps with the store (95). The flag is the atom's
   // rail itself; under a trip, the rail the trip rail negates (cq-5aus, 55).
   Value *neg = nullptr;
   const Pred &q = ctx.currentPredicate();
-  if (!spine::shared(ctx).tripFlag && !q.isTop())
+  if (!tape && !spine::shared(ctx).tripFlag && !q.isTop())
     neg = ctx.preds().negatedAtomRail(ctx, q);
   if (neg == v)
     neg = nullptr;   // keptControl says so: no bracket can read the flag as the store's value
   Value *c = neg;
   if (!c) {
     Value *flag = accessControl(ctx);
-    c = keptControl(ctx, flag, v);
+    c = tape ? flag : keptControl(ctx, flag, v);
     if (c != flag)
       neg = c;
   }
@@ -419,6 +423,10 @@ void emitKeptStore(LoweringContext &ctx, Type *T, Operand addr, Operand value, b
     CallInst *close = ctx.emitCore(x, {neg});
     if (addr.handle)
       ctx.unc().noteUse(ctx.unc().idOf(addr.v), close);   // the address's item may read the flag: never inside the bracket
+  }
+  if (tape) {
+    ctx.unc().noteVersionChange(call);
+    return;
   }
   ctx.unc().noteKeptStore(call, v, c);
   // cq-wuzt3 (rules 5, 8, 14; 55): the store reads a kept copy of the rolled trip's predicate phi (noteKeptStore, a carried
@@ -478,7 +486,8 @@ void emitKeptStoreUnder(LoweringContext &ctx, Type *T, Operand addr, Operand val
     if (addr.handle)
       ctx.unc().noteUse(ctx.unc().idOf(addr.v), close);
   }
-  ctx.unc().noteKeptStore(call, v, c);
+  if (!spine::tapeAt(ctx))   // cq-4xyix: inside a tape region the rails follow their producers (emitKeptStore)
+    ctx.unc().noteKeptStore(call, v, c);
   ctx.unc().noteVersionChange(call);
 }
 

@@ -222,6 +222,17 @@ RailType templateResultType(const abi::TemplateSpec &s) {
   return s.to ? *s.to : s.w;
 }
 
+// cq-4xyix (CR rule 5 Tape region): is I, in the new IR, inside a tape region (a `_keep` clone, or between
+// cqrt_keep_begin and cqrt_keep_end of its function)?
+bool inLoweredTape(const Instruction *I) {
+  const Function *F = I->getFunction();
+  if (std::optional<abi::CloneSpec> s = abi::parseClone(F->getName()); s && s->keep)
+    return true;
+  SmallPtrSet<const Instruction *, 32> in;
+  markerRegion(*F, "cqrt_keep_begin", "cqrt_keep_end", in);
+  return in.count(I) != 0;
+}
+
 // Instruction-level "a executes after b" for acyclic regions: same block by order, else reachability.
 } // namespace
 
@@ -2658,17 +2669,29 @@ struct Uncompute::Impl {
             for (RailId x : leaves(x0))
               if (!is_contained(src, x) && resolvable(x) && !done(x, c))
                 src.push_back(x);
+        SmallVector<Instruction *, 8> own = anchors(g);
+        llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
+        auto hoist = [&](Instruction *e) { return hoistOffCycle(e); };
         SmallVector<Instruction *, 4> gates;
         bool anyWrite = false;
         for (RailId x : src)
           for (auto [e, kind] : barriers(x)) {
             if (kind == Bar::Write)
               anyWrite = true;
-            else if (def && e->getParent() && after(e, def) && !is_contained(gates, e))
-              gates.push_back(e);
+            else if (def && e->getParent() && after(e, def))
+              if (Instruction *h = hoist(e); h && !is_contained(gates, h))
+                gates.push_back(h);
           }
-        SmallVector<Instruction *, 8> own = anchors(g);
-        llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
+        // cq-oub66 (CR rule 5 Memory, sentence 1): a load copy among the sources is freed only before the next memory
+        // version change after g's last use (a cell it copied may be rotated there, through a clone call too): that
+        // change is a gate like a non-diagonal one.
+        for (RailId x : src)
+          if (rails[x].creator != kNone && info[rails[x].creator].kind == RecKind::BusLoad)
+            for (Instruction *v : versions)
+              if (def && v->getParent() && after(v, def))
+                if (Instruction *h = hoist(v); h && !is_contained(gates, h) &&
+                                               none_of(own, [&](Instruction *a) { return a == h || after(a, h); }))
+                  gates.push_back(h);
         SmallVector<RailId, 4> rds = readersOf(g);
         for (Instruction *e : gates) {
           BasicBlock *Eb = e->getParent();
@@ -2710,8 +2733,43 @@ struct Uncompute::Impl {
   // allocated, entangled), a keeper of g choosing g (it is kept there), a gate on a merge choosing g or
   // a rail the item reads. A flag that is constant false keeps g (KeptEntangled when a gate decides it,
   // A4); constant true emits the item plainly; otherwise the item is wrapped in a block of its own.
+  // cq-ys54x (CR rule 5 Tape region, rule 18): inside a tape region a loading clone's result is copied into the tape's next
+  // rail right after the call (t = keep_<W>(); copy(h, t)), and the call's twin zeroes h there and frees it, before any
+  // memory version change. Every other reader reads t: keepLoads rewrites them (cq.keepcall marks the copy and the item)
+  // once the module is built. t stays, as a load copy there does. Done whether or not a change overtakes the result: the
+  // forward run and the cq_invert run of a region (rule 17's Registers) may place the twin on different sides of a change,
+  // and both must take the same tape rails.
+  bool keepingCall = false;
+  bool keepCallResult(RailId g) {
+    Rail &r = rails[g];
+    CallInst *fwd = records[r.creator].forward;
+    if (!inLoweredTape(fwd))
+      return false;
+    if (info[r.creator].kind != RecKind::Template) {
+      noteUnbuilt("uncompute: a tape region's overtaken loading clone result of several rails (kept)", fwd);
+      return false;
+    }
+    Module &M = *fwd->getModule();
+    MDNode *mark = MDNode::get(M.getContext(), {});
+    RailType w = templateResultType(std::get<abi::TemplateSpec>(records[r.creator].spec));
+    IRBuilder<> B(fwd->getNextNode());
+    CallInst *t = B.CreateCall(abi::declare(M, abi::CoreSpec{abi::Core::Keep, w}), {});
+    CallInst *cp = B.CreateCall(abi::declare(M, abi::CoreSpec{abi::Core::Copy, w}), {fwd, t});
+    cp->setMetadata("cq.keepcall", mark);
+    Instruction *after = cp->getNextNode();
+    keepingCall = true;
+    placeAt(g, Pos{fwd->getParent(), after}, /*local=*/true);
+    keepingCall = false;
+    for (Instruction *i = cp->getNextNode(); i && i != after; i = i->getNextNode())
+      i->setMetadata("cq.keepcall", mark);
+    return true;
+  }
+
   void placeAt(RailId g, Pos pos, bool local, bool exists = false, bool selfClear = false) {
     Rail &r = rails[g];
+    // cq-ys54x (CR rule 5 Tape region): inside a tape region, whether or not a change comes first (keepCallResult).
+    if (r.loadCall && !r.cleanup && r.creator != kNone && !keepingCall && keepCallResult(g))
+      return;
     // Rule 18: a memory version change before the twin's place: the results are KEPT and no twin is called.
     if (r.loadCall && !r.cleanup && r.creator != kNone &&
         overtakenAt(records[r.creator].forward, pos.bb, pos.before->getIterator(), true)) {
@@ -3170,6 +3228,20 @@ struct Uncompute::Impl {
       if (reaches(s, b))
         return true;
     return false;
+  }
+
+  // cq-oub66 (CR rule 5 scheduling invariant): a gate on a cycle (a later loop's trip) is met at the end of the nearest
+  // block that dominates it and lies on no cycle (the loop's preheader), so an item placed there runs once, before the
+  // loop. e itself when its block is on no cycle; nullptr when no such block exists.
+  static Instruction *hoistOffCycle(Instruction *e) {
+    BasicBlock *Eb = e->getParent();
+    if (!onCycle(Eb))
+      return e;
+    BasicBlock *H = nullptr;
+    for (BasicBlock &b : *Eb->getParent())
+      if (&b != Eb && b.getTerminator() && !onCycle(&b) && dominates(&b, Eb) && (!H || dominates(H, &b)))
+        H = &b;
+    return H ? H->getTerminator() : nullptr;
   }
 
   // cq-ut4k, cq-lshe (CR rules 5, 8, 9, §0): an item placed at a return under a run flag (placeAt) runs
@@ -3846,6 +3918,39 @@ struct Uncompute::Impl {
         if (reaches(a->getParent(), Rb))
           rel.push_back(a);
       pos = afterLatest(Rb, rel, g);
+      // cq-oub66 (CR rule 5 scheduling invariant; Memory, sentence 1): the first gate after the loop on a rail the item
+      // reads (or on an exit rail), or the first memory version change after it when the trips loaded from the bus, that
+      // follows every use of the exit rails and every reader's item: the item runs right before it (before its loop, when
+      // it lies in one), so the rails it undoes are clean there. No flush placed it earlier: a quantum branch's region
+      // was still open where its readers ended.
+      SmallVector<Instruction *, 8> gates;
+      auto addGate = [&](Instruction *e) {
+        if (!e->getParent() || !afterRegion(d, e->getParent()))
+          return;
+        if (Instruction *h = hoistOffCycle(e); h && !is_contained(gates, h) && afterRegion(d, h->getParent()))
+          gates.push_back(h);
+      };
+      for (RailId x0 : d.reads)
+        for (RailId x : leaves(x0))
+          for (Instruction *e : rails[x].hits)
+            addGate(e);
+      for (RailId x : d.exits)
+        for (Instruction *e : rails[x].hits)
+          addGate(e);
+      bool loads = false;
+      for (unsigned i = 0; i < records.size() && !loads; ++i)
+        loads = info[i].kind == RecKind::BusLoad && rails[info[i].item].ownedBy == r.deferred;
+      if (loads)
+        for (Instruction *v : versions)
+          addGate(v);
+      for (Instruction *e : gates) {
+        if (any_of(gates, [&](Instruction *e2) { return e2 != e && after(e, e2); }) ||
+            any_of(as, [&](Instruction *a) { return a == e || after(a, e); }) || !reaches(e->getParent(), Rb) ||
+            !deferredLocalReady(g, e, true))
+          continue;
+        pos = {e->getParent(), e};
+        break;
+      }
     } else {
       // Rule 14: a loop in a scope being mirrored (a loop of a classical exit's arm): its reverse runs here, after the
       // scope's readers of its exit rails and before the rails its seed reads.
@@ -5035,6 +5140,51 @@ void Uncompute::resolveRegionMadeOnce(Instruction *end, function_ref<bool(Value 
     resolveAt(end, far);
 }
 
+void Uncompute::flushSegment(Instruction *P, ArrayRef<BasicBlock *> blocks) {
+  if (!P || !P->getParent())
+    internalError("uncompute: flushSegment needs an instruction in a block");
+  Impl &I = *impl;
+  I.syncPhiHits();
+  BasicBlock *Pb = P->getParent();
+  SmallPtrSet<const BasicBlock *, 8> in(blocks.begin(), blocks.end());
+  in.insert(Pb);
+  auto inside = [&](Instruction *a) {
+    if (!a->getParent() || !in.count(a->getParent()))
+      return false;
+    if (!isa<CallBase>(a) && !I.emitted.count(a) && !I.isMergeHandle(a))
+      return false;
+    return a->getParent() != Pb || (a != P && cq::comesBefore(a, P));
+  };
+  SmallVector<RailId, 16> cands;
+  for (RailId g = I.liveFrom(0); g < I.rails.size(); g = I.liveFrom(g + 1)) {
+    const Impl::Rail &x = I.rails[g];
+    if (x.ownedBy != kNone || x.deferred != kNone || I.frozen(g) || I.isMerge(g) || !I.resolvable(g) ||
+        !x.exitsDone.empty())
+      continue;
+    const BasicBlock *D = I.defBlock(g);
+    if (!D || D == Pb || !in.count(D) || !Impl::dominates(D, Pb) || !all_of(I.anchors(g), inside))
+      continue;
+    cands.push_back(g);
+  }
+  // A rail whose pending reader stays pending waits for it (rule 5: an operand outlives every _unc that reads it).
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (unsigned i = 0; i < cands.size(); ++i)
+      if (any_of(I.readersOf(cands[i]), [&](RailId o) {
+            return I.pending(o) && !I.rails[o].released && I.rails[o].exitsDone.empty() && !is_contained(cands, o);
+          })) {
+        cands.erase(cands.begin() + i);
+        changed = true;
+        break;
+      }
+  }
+  I.pruneCleanups(&cands);
+  for (RailId g : I.order(cands))
+    if (I.resolvable(g))
+      I.placeAt(g, {Pb, P}, true);
+  I.wrapLocal();
+}
+
 void Uncompute::resolveAt(Instruction *P, ArrayRef<RailId> list) {
   impl->pruneCleanups();
   Impl &I = *impl;
@@ -5464,8 +5614,106 @@ bool cellReadOnly(const Use &U, const SmallPtrSetImpl<CallInst *> &uncs) {
 }
 } // namespace
 
+// cq-4xyix (CR rule 5 Tape region, BACKEND_ABI §1.10, §1.16): inside a tape region (between cqrt_keep_begin and
+// cqrt_keep_end in the lowered function, or anywhere in a `_keep` clone) a load copy is the open tape's next rail:
+// `h = cqrt_keep_<W>()` at the load's position, the load XORed into it by the load's own `_unc` spelling (h ^= the cells,
+// the forward's operands), and no cqrt_free of it.
+static bool inKeepClone(const Function &F) {
+  std::optional<abi::CloneSpec> s = abi::parseClone(F.getName());
+  return s && s->keep;
+}
+
+void keepLoads(Module &M) {
+  for (Function &F : M) {
+    SmallVector<CallInst *, 4> kept, copies;
+    SmallVector<Instruction *, 8> items;
+    for (Instruction &I : instructions(F))
+      if (auto *c = dyn_cast<CallInst>(&I); c && c->getMetadata("cq.keep"))
+        kept.push_back(c);
+      else if (I.getMetadata("cq.keepcall")) {
+        items.push_back(&I);
+        if (c && abi::parseCore(c->getCalledFunction()->getName())->op == abi::Core::Copy)
+          copies.push_back(c);
+      }
+    // cq-ys54x (keepCallResult): a loading clone's overtaken result h, copied into the tape rail t and zeroed by its twin
+    // right after the call: every reader of h but the copy and the twin's item reads t.
+    SmallPtrSet<Instruction *, 8> itemSet(items.begin(), items.end());
+    for (CallInst *cp : copies) {
+      Value *h = cp->getArgOperand(0), *t = cp->getArgOperand(1);
+      h->replaceUsesWithIf(t, [&](Use &U) { return !itemSet.count(cast<Instruction>(U.getUser())); });
+    }
+    for (Instruction *i : items)
+      i->setMetadata("cq.keepcall", nullptr);
+    // A kept a_K in a tape region (rule 14, loops-cutoff tapeKeptAK): its |0> rail is the tape's next rail.
+    for (CallInst *c : kept) {
+      std::optional<abi::CoreSpec> s = abi::parseCore(c->getCalledFunction()->getName());
+      if (!s || s->op != abi::Core::Alloc)
+        internalError("uncompute: a tape a_K that is no cqrt_alloc", c);
+      CallInst *h = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Keep, s->w}), {}, "", c->getIterator());
+      h->takeName(c);
+      c->replaceAllUsesWith(h);
+      Function *old = c->getCalledFunction();
+      c->eraseFromParent();
+      if (old->use_empty())
+        old->eraseFromParent();
+    }
+    SmallPtrSet<const Instruction *, 32> in;
+    bool all = inKeepClone(F);
+    if (!all)
+      markerRegion(F, "cqrt_keep_begin", "cqrt_keep_end", in);
+    if (!all && in.empty())
+      continue;
+    // cq-ys54x: every load copy there, freed or overtaken (the forward run and the cq_invert run of a region may un-copy it
+    // on different sides of a change, and both must take the same tape rails); a measured or rotated one is as outside.
+    auto measuredOrRotated = [](const CallInst *c) {
+      return any_of(c->users(), [](const User *u) {
+        auto *k = dyn_cast<CallInst>(u);
+        StringRef n = k && k->getCalledFunction() ? k->getCalledFunction()->getName() : "";
+        return n.starts_with("cqrt_measure") || n.starts_with("cqrt_ry") || n.starts_with("cqrt_rz");
+      });
+    };
+    SmallVector<CallInst *, 8> loads;
+    for (Instruction &I : instructions(F))
+      if (auto *c = dyn_cast<CallInst>(&I); c && (all || in.count(c)) && c->getCalledFunction())
+        if (std::optional<abi::CoreSpec> s = abi::parseCore(c->getCalledFunction()->getName());
+            s && s->op == abi::Core::QramLoad && !s->unc && !measuredOrRotated(c))
+          loads.push_back(c);
+    for (CallInst *c : loads) {
+      std::optional<abi::CoreSpec> s = abi::parseCore(c->getCalledFunction()->getName());
+      CallInst *h = CallInst::Create(abi::declare(M, abi::CoreSpec{abi::Core::Keep, s->w}), {}, "", c->getIterator());
+      abi::CoreSpec us = *s;
+      us.unc = true;
+      SmallVector<Value *, 4> args{h};
+      args.append(c->arg_begin(), c->arg_end());
+      CallInst::Create(abi::declare(M, us), args, "", c->getIterator())->setCallingConv(c->getCallingConv());
+      h->takeName(c);
+      c->replaceAllUsesWith(h);
+      SmallVector<CallInst *, 2> frees;
+      for (User *u : h->users())
+        if (auto *fr = dyn_cast<CallInst>(u); fr && fr->getCalledFunction() && fr->getCalledFunction()->getName() == "cqrt_free")
+          frees.push_back(fr);
+      for (CallInst *fr : frees)
+        fr->eraseFromParent();   // a tape rail is never freed
+      Function *old = c->getCalledFunction();
+      c->eraseFromParent();
+      if (old->use_empty())
+        old->eraseFromParent();
+    }
+  }
+}
+
 void relaxLoads(Module &M) {
   for (Function &F : M) {
+    std::optional<SmallPtrSet<const Instruction *, 32>> keepIn;
+    auto tape = [&](const Instruction *I) {
+      if (inKeepClone(F))
+        return true;
+      if (!keepIn) {
+        keepIn.emplace();
+        markerRegion(F, "cqrt_keep_begin", "cqrt_keep_end", *keepIn);
+      }
+      return keepIn->count(I) != 0;
+    };
     // mark -> (forwards, un-copies), in program order
     MapVector<MDNode *, std::pair<SmallVector<CallInst *, 2>, SmallVector<CallInst *, 2>>> groups;
     for (Instruction &I : instructions(F))
@@ -5481,6 +5729,10 @@ void relaxLoads(Module &M) {
       for (CallInst *c : uncs)
         c->setMetadata("cq.relax", nullptr);
       if (!ok)
+        continue;
+      // cq-4xyix (CR rule 5 Tape region): there every bus access under a quantum predicate is the _controlled form, rule 9's
+      // merge load included: a controlled copy is neither the uncontrolled load nor the cell handle.
+      if (abi::parseCore(fwds[0]->getCalledFunction()->getName())->ctl && tape(fwds[0]))
         continue;
       // Rule 20 (owner 2026-11-30, cq-iyl1a): the copy is the cell handle when every reader of it (the forward's and each
       // un-copy's handle, a popped one included) reads it only; no copy, no _unc, no free.

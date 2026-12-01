@@ -798,6 +798,11 @@ static void gate_alloc(call_t *c, const char *w) {
 static inline void g_free(const char *sym, int32_t h) {
   if (cqe__check(h, sym) != 0)
     return;
+  int meas = cqe__measured(h), role = meas ? 0 : cqe__role(h);
+  if (role == 3) { /* ABI §1.16: a tape region's rail is never freed; it stays on its tape */
+    cqe__violation("keep_free", h, "%s: rail %d is a tape region's rail (ABI §1.16)", sym, (int)h);
+    return;
+  }
   /* ABI §1.2: a classical-valued rail in any basis value; ABI §1.10 Undo 2: the rail the cells' 0 went to */
   int known = cqe__known(h) || cqe__busz(h);
   if (cqe__free_note(h, known)) {
@@ -807,7 +812,6 @@ static inline void g_free(const char *sym, int32_t h) {
     if (hx != hb)
       free(hx);
   }
-  int meas = cqe__measured(h), role = meas ? 0 : cqe__role(h);
   if (meas || role == 1 || role == 2)
     cqe__violation("free_forbidden", h, "%s: rail %d is a %s rail", sym, (int)h, meas ? "measured" : role == 1 ? "abort" : "tape");
   if (!known)
@@ -1435,7 +1439,7 @@ uint32_t cqe__nrails_peek(void);
  * before the setup's snapshot, so a sample parses none again). The per-call path below does what the
  * parsing entry did on every call, from these fields, with the same checks and violations in the same
  * order. */
-enum { R_BADSIG = 1, R_INV_BEGIN, R_INV_END, R_TEMPLATE, R_CORE, R_FAMILY, R_UNKNOWN_CQRT, R_UNKNOWN, R_CELL };
+enum { R_BADSIG = 1, R_INV_BEGIN, R_INV_END, R_TEMPLATE, R_CORE, R_FAMILY, R_UNKNOWN_CQRT, R_UNKNOWN, R_CELL, R_KEEP };
 
 static int parse_sig(const char *sig, lty *rty, lty *ty, int *n);
 
@@ -1526,6 +1530,8 @@ static site_res *site_resolve(const char *sym, const char *sig, int32_t nargs) {
       r->route = R_CORE;
     else if (!strncmp(sym + 5, "cell_", 5) && (e = take_w(sym + 10, r->core.w, sizeof r->core.w)) && !*e)
       r->route = R_CELL; /* cq-iyl1a: cqrt_cell_<W>(i32 m, i64 addr) -> i32, core.w = W */
+    else if (!strncmp(sym + 5, "keep_", 5))
+      r->route = R_KEEP; /* cq-4xyix: cqrt_keep_begin(i32), cqrt_keep_end(), cqrt_keep_<W>() -> i32 (ABI §1.16) */
     else if (parse_family(sym + 5, &r->t) == 0) {
       r->route = R_FAMILY;
       r->fam_qram = !strncmp(r->t.op, "qram_", 5);
@@ -1830,6 +1836,34 @@ static void cell_call(call_t *c, const char *w) {
   store_word(c->ret, c->rty, (uint32_t)cell_mint(w, c->raw[1].w[0]));
 }
 
+/* cq-4xyix (ABI §1.16): the tape region markers and cqrt_keep_<W>, bookkeeping in rt_bus.c (no gate, also inside a
+ * cq_invert region: iv_intercept leaves them to run at the call). */
+void cqe__keep_begin(int32_t id);
+void cqe__keep_end(void);
+int32_t cqe__keep_take(const char *w, const char *sym);
+int cqe__keep_open(void);
+int32_t cqe__keep_store_slot(const cqe_tname *t);
+extern int32_t cqe__keep_slot;
+extern int cqe__keep_inv;
+static void keep_call(call_t *c, const char *sym) {
+  const char *s = sym + 10;
+  if (!strcmp(s, "begin")) {
+    if (c->nargs != 1 || !c->ty[0].is_i32 || c->rty->kind != 'v')
+      cqe__violation("malformed_call", -1, "%s: expected (i32 id) -> void (ABI §1.16)", sym);
+    else
+      cqe__keep_begin(as_i32(&c->raw[0]));
+  } else if (!strcmp(s, "end")) {
+    if (c->nargs != 0 || c->rty->kind != 'v')
+      cqe__violation("malformed_call", -1, "%s: expected () -> void (ABI §1.16)", sym);
+    else
+      cqe__keep_end();
+  } else if (c->nargs != 0 || !c->rty->is_i32 || !cqe__wtok_bits(s, NULL)) {
+    cqe__violation("malformed_call", -1, "%s: expected cqrt_keep_<W>() -> i32 (ABI §1.16)", sym);
+  } else {
+    store_word(c->ret, c->rty, (uint32_t)cqe__keep_take(s, sym));
+  }
+}
+
 /* The role of each argument of c for a cell handle: 'r' read-only, 't' in-place target, 'm' measured, 'x' forbidden,
  * 0 not a handle position (a literal, push and pop's word). */
 static void cell_roles(const call_t *c, const site_res *R, char *role) {
@@ -1975,6 +2009,9 @@ static void route_inner(call_t *c, const char *sym, site_res *R) {
   switch (R->route) {
   case R_CELL:
     cell_call(c, R->core.w);
+    break;
+  case R_KEEP:
+    keep_call(c, sym);
     break;
   case R_TEMPLATE:
     template_call(c, sym, R);
@@ -2729,6 +2766,7 @@ typedef struct {
   int nargs;
   uint8_t (*buf)[16];
   int32_t out; /* IV_XOR: the rail the gate XORs into */
+  int32_t slot; /* a tape region's store (ABI §1.16): its tape slot */
 } iv_op;
 typedef struct {
   iv_op *v;
@@ -2945,7 +2983,10 @@ static int iv_intercept(const char *sym, const char *sig, const char *csig, int3
       if (!strcmp(cls, "core:alloc") || !strcmp(cls, "core:push") || !strcmp(cls, "core:pop"))
         return 0;
     } else if (parse_family(s, &t) == 0) {
-      if (!strcmp(t.op, "qram_store") || !strcmp(t.op, "tape_effect")) {
+      if (!strcmp(t.op, "qram_store") && !t.unc && cqe__keep_open()) {
+        op.kind = IV_GATE; /* ABI §1.16: a tape region's store is a gate; its slot is taken now, at the call */
+        op.slot = cqe__keep_store_slot(&t);
+      } else if (!strcmp(t.op, "qram_store") || !strcmp(t.op, "tape_effect")) {
         iv_flush_forward(); /* ABI 1.13: performed at its call, the store's slot kept */
         return 0;
       } else if (!strcmp(t.op, "qram_swap")) {
@@ -2995,7 +3036,8 @@ static int iv_intercept(const char *sym, const char *sig, const char *csig, int3
     memcpy(op.buf[i], argv[i], ty[i].bytes);
   /* cq-ncv3h (CR rule 17: "the compiler places no uncompute of a rail allocated before the region inside it"): the
      reversed list replays such an _unc against operands the region's other gates (an Ry among them) have changed. */
-  if (op.kind == IV_XOR && op.unc && op.out >= 1 && (uint32_t)op.out <= iv_open[iv_nopen - 1].mark)
+  if (op.kind == IV_XOR && op.unc && op.out >= 1 && (uint32_t)op.out <= iv_open[iv_nopen - 1].mark &&
+      !(cqe__exists(op.out) && cqe__role(op.out) == 3)) /* a tape rail lives across runs (ABI §1.16) */
     cqe__violation("invert_unc_outside", op.out, "%s: uncomputes rail %d, made before the open cq_invert region", sym,
                    (int)op.out);
   iv_append(&iv_open[iv_nopen - 1], &op);
@@ -3064,7 +3106,9 @@ static void iv_run(const iv_op *op) {
       if (iv_pend_take(h))
         cqe__recreated(h);
     }
+    cqe__keep_slot = op->slot, cqe__keep_inv = op->inv; /* a tape region's store (op_qram_store takes them) */
     iv_call(op, sym, sig, argv, nargs, rbuf);
+    cqe__keep_slot = 0, cqe__keep_inv = 0;
     if (a)
       cqe__val(a)->w[0] ^= 1ULL << 63;
   } else {

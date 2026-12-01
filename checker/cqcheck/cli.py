@@ -9,8 +9,9 @@
       diff); --full for the default-mode samples and the diff. -j N examples at a time.
   selftest, baseline      chk-selftest (mutants.selftest(), mutants.baseline())
   progress                tests/progress.tsv: rule, witnesses, passing, failing
-  user --o1 X --lowered Y --entry FN [--samples N]
-                          usercheck (user.main(o1, lowered, entry, samples))
+  user --o1 X --lowered Y --entry FN [--samples N] [--light] [--tape-clean]
+                          usercheck (user.main(o1, lowered, entry, samples)); --tape-clean: a tape region
+                          rail not 0 at exit fails (user.tape_clean)
 
 Launcher (cq-8m6v): <build>/cqcheck-tools/cqcheck <args> is `python3 -m cqcheck <args>` without the pyenv
 shim's start and without site-packages (checker/native/cqcheck_launch.c; built by the cqcheck_tools
@@ -181,7 +182,7 @@ def cmd_baseline(a) -> int:
 
 def cmd_user(a) -> int:
     from cqcheck import user
-    return user.main(a.o1, a.lowered, a.entry, a.samples, a.light)
+    return user.main(a.o1, a.lowered, a.entry, a.samples, a.light, a.tape_clean)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -210,6 +211,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     user.add_argument("--samples", type=int)
     user.add_argument("--light", action="store_true",
                       help="edge/special/seeded samples only, no probe-build search (the libc sweep's smoke check)")
+    user.add_argument("--tape-clean", action="store_true",
+                      help="FAIL when a tape region rail (cq_tape_begin/end, role tape_keep) is not 0 at exit on some "
+                           "sample (CR rule 17 Memory); without it the report's tape-clean line only reports")
     a = p.parse_args(argv)
     from cqcheck import tmpdirs
     tmpdirs.sweep()   # cq-3fjt: run directories of killed checker processes

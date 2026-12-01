@@ -25,7 +25,8 @@
  * flushed at the end of each sample instead of per line.
  *
  * Exit roles (event "exit", field "role" of each live rail): measured, abort, tape (an effect entry's result
- * rail too, rt_tape.c), tape_slot (a bus store's slot, rule 5), overtaken (a load copy un-copied
+ * rail too, rt_tape.c), tape_keep (a tape region's rail, cqrt_keep_<W> or a store's slot there: ABI §1.16, rule 5
+ * Tape region; cq-4xyix), tape_slot (a bus store's slot, rule 5), overtaken (a load copy un-copied
  * and not freed, rule 5), a_K (rule 14's kept overflow predicate, marked by run.kept_ak_module, cq-1leyz), n>K2 (rule 20's kept overflow
  * predicate of a rail-sized allocation, marked by run.kept_k2_module, cq-0ldab), frozen (rotated, not measured, or a rule-6 image carrying a rotated register's
  * content: cqe__carry, cq-qhow), rule6_image (an operand of a rule-6 clean's inverse its producer's _unc can no longer
@@ -1731,6 +1732,8 @@ static const char *exit_role_r(const rail_t *r, const int32_t *deps, uint32_t nd
     return "abort";
   if (r->role == 2)
     return "tape";
+  if (r->role == 3)
+    return "tape_keep";
   if (r->role == 4)
     return "tape_slot";
   if (r->role == 5)
@@ -2953,7 +2956,7 @@ int cqe__f_free(uint32_t h) {
     return 0;
   uint64_t w1 = r->w1;
   uint32_t role = (uint32_t)(w1 >> W1_ROLE_SHIFT) & 7, wi = (uint32_t)(r->w0 >> W0_WI_SHIFT) & 0xfff;
-  if (!(w1 & (W1_KNOWN | W1_BUSZ)) || (w1 & W1_MEASURED) || role == 1 || role == 2 || w_nw[wi] != 1)
+  if (!(w1 & (W1_KNOWN | W1_BUSZ)) || (w1 & W1_MEASURED) || role == 1 || role == 2 || role == 3 || w_nw[wi] != 1)
     return 0;
   if (cqe__free_note((int32_t)h, 1)) { /* the free event, as g_free writes it */
     char hb[3 + 16 + 1];

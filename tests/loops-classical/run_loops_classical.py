@@ -216,6 +216,12 @@ SWITCH_DEAD = ["sd_goto"]
 # trip; deferred to the parent's reverse loop its load copies were un-copied after the cells' Ry (overtaken, kept).
 CLEANUP_PROBE = PROBES / "loop_cleanup.O1.ll"
 CLEANUP = {"lc_oracle": [("store_kept", "i16"), ("tape_slot", "i16")]}
+# cq-oub66 (CR rule 5 scheduling invariant, Memory sentence 1; rule 14): an inline predicate's temporaries and load copies,
+# straight-line and in its classical loop (whose deferred reverse too), are undone before the next loop rotates a cell they
+# read (a memory version change): none is left overtaken. pc_arm keeps only the outer branch's two condition copies.
+PRED_CLEANUP_PROBE = PROBES / "pred_cleanup.O1.ll"
+_PC_MEM = [("frozen", "i32")] + [("store_kept", "i8"), ("tape_slot", "i8")] * 9
+PRED_CLEANUP = {"pc_line": _PC_MEM, "pc_arm": _PC_MEM + [("overtaken", "i1")] * 2}
 R6INPLACE_PROBE = PROBES / "r6_inplace.O1.ll"
 R6INPLACE = {"ip_one": [r"@cqrt_add_i8\("], "ip_chain": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\("],
              "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("]}
@@ -372,7 +378,8 @@ def main() -> int:
                                  ("c3_tail", C3_TAIL_PROBE, C3_TAIL),
                                  ("switch_dead", SWITCH_DEAD_PROBE, SWITCH_DEAD),
                                  ("r6inplace", R6INPLACE_PROBE, list(R6INPLACE)),
-                                 ("cleanup", CLEANUP_PROBE, list(CLEANUP))):
+                                 ("cleanup", CLEANUP_PROBE, list(CLEANUP)),
+                                 ("cleanup", PRED_CLEANUP_PROBE, list(PRED_CLEANUP))):
         if g in want:
             groups.append((probe, entries))
     for probe, entries in groups:
@@ -391,10 +398,11 @@ def main() -> int:
             print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
             failures += bool(why)
     if "cleanup" in want:
-        for e, kept in CLEANUP.items():
-            why = check_kept(CLEANUP_PROBE, out / (CLEANUP_PROBE.stem + ".lowered.ll"), e, kept, lambda args: True)
-            print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
-            failures += bool(why)
+        for probe, table in ((CLEANUP_PROBE, CLEANUP), (PRED_CLEANUP_PROBE, PRED_CLEANUP)):
+            for e, kept in table.items():
+                why = check_kept(probe, out / (probe.stem + ".lowered.ll"), e, kept, lambda args: True)
+                print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
+                failures += bool(why)
     if "measured" in want:
         for e, kept in MEASURED_NONE.items():
             why = check_kept(MEASURED_PROBE, out / (MEASURED_PROBE.stem + ".lowered.ll"), e, kept,

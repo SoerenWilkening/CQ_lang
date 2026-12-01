@@ -12,7 +12,8 @@
 namespace cq::calls {
 enum class Class : uint8_t { Classical, Theta, Measure, Phi, InvertBegin, InvertEnd, Lift, Indirect,
   Declared, Asm, HostEffect, Noreturn, Alloc, Dealloc, Realloc, MemIntrinsic, TemplateIntrinsic,
-  LibmIntrinsic, Fenv, Thread, Setjmp, Longjmp, Varargs, Atomic, Signal, Raise };
+  LibmIntrinsic, Fenv, Thread, Setjmp, Longjmp, Varargs, Atomic, Signal, Raise,
+  TapeBegin, TapeEnd };   // cq-4xyix: CR rule 5 Tape region's markers
 Class classify(const llvm::CallBase &, const TaintInfo &, const Specialization &);
 llvm::Function *materialize(llvm::Module &, const Specialization &);
 void lowerLifted(LoweringContext &, llvm::CallBase &);

@@ -24,7 +24,7 @@ const Function *calleeOf(const CallBase &CB) {
 bool isSurface(const Function &G) {
   StringRef n = G.getName();
   return G.isDeclaration() && (n.starts_with("cq_theta_") || n.starts_with("cq_measure_") || n == "cq_phi" ||
-                               n.starts_with("__cq_invert_"));
+                               n.starts_with("__cq_invert_") || n.starts_with("__cq_tape_"));
 }
 
 // Rule 26, §1.4: a call by name of a variadic function or of one with a byval formal makes bus stores (the block, the

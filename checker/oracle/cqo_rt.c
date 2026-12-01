@@ -298,15 +298,25 @@ void __cqo_load(const void *p, uint64_t n, void *dst, const void *base) {
 }
 
 static void ri_undo(const void *p, uint64_t n); /* rule 17 registers: the bytes a region overwrites (below) */
+static int32_t tp_take(void);                  /* tape regions (below): the pending store site */
+static int tp_store(int32_t site, void *p, uint64_t n, const void *v, unsigned chunk);
 
-void __cqo_store(void *p, uint64_t n, const void *src, const void *base) {
+/* ts: the store's tape site (tp_take); chunk: the width of its stores (rule 22: a memory intrinsic's are bytes) */
+static void store_at(void *p, uint64_t n, const void *src, const void *base, int32_t ts, unsigned chunk) {
     const obj *o = access_obj(base, p, n);
     if (ri_depth) ri_undo(p, n);
     uintptr_t a = (uintptr_t)p;
-    if (inside(o, a, n)) { memcpy(p, src, n); return; }
+    if (inside(o, a, n)) {
+        if (!tp_store(ts, p, n, src, chunk)) memcpy(p, src, n);
+        return;
+    }
     for (uint64_t i = 0; i < n; ++i)
         if (inside(o, a + i, 1)) ((unsigned char *)p)[i] = ((const unsigned char *)src)[i];
     if (oob_stores++ < 8) note("oob-store");
+}
+
+void __cqo_store(void *p, uint64_t n, const void *src, const void *base) {
+    store_at(p, n, src, base, tp_take(), n < 8 ? (unsigned)n : 8);
 }
 
 void __cqo_require(const void *p, uint64_t n) {
@@ -314,7 +324,16 @@ void __cqo_require(const void *p, uint64_t n) {
 }
 
 void __cqo_imemset(void *p, uint8_t v, uint64_t n, const void *base) {
+    int32_t ts = tp_take();
     sh_clear(p, n); /* the value's node, when quantum, is set after the call (OracleInstr.cpp shadows) */
+    if (ts) {
+        unsigned char *tmp = malloc(n ? n : 1);
+        if (!tmp) { note("internal out of memory"); _exit(95); }
+        memset(tmp, v, n);
+        store_at(p, n, tmp, base, ts, 1);
+        free(tmp);
+        return;
+    }
     const obj *o = access_obj(base, p, n);
     if (ri_depth) ri_undo(p, n);
     uintptr_t a = (uintptr_t)p;
@@ -325,21 +344,24 @@ void __cqo_imemset(void *p, uint8_t v, uint64_t n, const void *base) {
 }
 
 void __cqo_imemmove(void *d, const void *s, uint64_t n, const void *dbase, const void *sbase) {
+    int32_t ts = tp_take();
     const obj *od = access_obj(dbase, d, n), *os = access_obj(sbase, s, n);
     sh_move(d, s, n);
-    if (inside(od, (uintptr_t)d, n) && inside(os, (uintptr_t)s, n)) {
+    if (!ts && inside(od, (uintptr_t)d, n) && inside(os, (uintptr_t)s, n)) {
         if (ri_depth) ri_undo(d, n);
         memmove(d, s, n);
         return;
     }
     unsigned char *tmp = malloc(n ? n : 1);
+    if (!tmp) { note("internal out of memory"); _exit(95); }
     __cqo_load(s, n, tmp, sbase);
-    __cqo_store(d, n, tmp, dbase);
+    store_at(d, n, tmp, dbase, ts, 1);
     free(tmp);
 }
 
 /* memset_pattern4/8/16 (pass/lib/calls/LibCalls.h): byte i of d is byte i % period of s, the shadow cells with it. */
 void __cqo_imempattern(void *d, const void *s, uint64_t n, uint64_t period, const void *dbase, const void *sbase) {
+    int32_t ts = tp_take();
     unsigned char *tmp = malloc(n ? n : 1);
     uint32_t *cells = malloc((n ? n : 1) * sizeof *cells);
     if (!tmp || !cells) { note("internal out of memory"); _exit(95); }
@@ -348,7 +370,7 @@ void __cqo_imempattern(void *d, const void *s, uint64_t n, uint64_t period, cons
         __cqo_load(b, 1, tmp + i, sbase);
         cells[i] = sh_get((uintptr_t)b);
     }
-    __cqo_store(d, n, tmp, dbase);
+    store_at(d, n, tmp, dbase, ts, 1);
     for (uint64_t i = 0; i < n; ++i) sh_put((uintptr_t)d + i, cells[i]);
     free(tmp);
     free(cells);
@@ -886,7 +908,13 @@ static long iv_depth;
  * F(g) = s, so g = F^-1(s) (F is a bijection), and its trace lines are the region's. Each run records the in-place updates
  * it makes (__cqo_rupd, __cqo_rcell: the operation and its operand); the next start is s with those updates undone, last
  * first: F^-1(s) when no operand depends on the start, else a closer guess (each round fixes one more step of the
- * dependence; RI_ROUNDS bounds them). A region with no update ends after its one run, as before.
+ * dependence; RI_ROUNDS bounds them). These rounds need not converge: an operand or a branch that reads a value the
+ * region updated before it can make the guesses cycle (cq-stohd: `if (pick) m ^= 5; pick ^= (m == 5);`). When a guess
+ * repeats or RI_ROUNDS pass, the search walks the orbit of s instead: runs from s, F(s), F(F(s)), ... until one ends at
+ * s; the start of that run is F^-1(s). This is exact for every bijection F and takes at most the length of s's cycle,
+ * which is at most the number of values the region's registers and cells can take (an exhaustive search over that
+ * domain takes as many runs); RI_ORBIT bounds it. Every exit is a run from g that ended at s (F(g) = s, checked), or
+ * the sample ends with a region-inverse note. A region with no update ends after its one run, as before.
  * Between two runs the run's effects are put back: the program's stores, memsets and copies (ri_undo; not the frames of the
  * region's callees, dead at its end), its trace lines (ri_tb), its stdout, its heap blocks (the arena and the heap
  * table), the theta reaches and the T2 counts. Not put back: host calls (their stand-ins are deterministic).
@@ -894,20 +922,56 @@ static long iv_depth;
  * region that must run again, and a region whose markers are not one block-structured pair (it has no __cqo_rend: it
  * cannot run again) end the sample with a "region-inverse unimplemented" note, only when the region needs another run;
  * upgrade when an example needs one. */
+/* ------------------------------------------------------------------ tape regions (CR rule 5 Tape region, rule 17 Memory)
+ * cq_tape_begin(id)/cq_tape_end() (OracleInstr.cpp: __cqo_tbegin/__cqo_tend). Tape id is a list of slots that lives for
+ * the shot. Inside a region (the innermost open one is the tape) a store of the C program that the lowering makes a bus
+ * store (OracleInstr.cpp flushSites, storeFlush: __cqo_tsite right before it) is the gate `slot <-> cells; cells ^= v` on its slot
+ * (0 on a fresh tape), forward too, and no flush point: inside a cq_invert region it is an update of the region's state
+ * (RK_TAPE), its slot a cell of the region, reversed by the inverse search as any other.
+ * A slot is keyed by (tape id, position): the k-th tape store the C program executes in a run of a region on the tape
+ * (a cursor per open region, from 0 at its begin) takes the tape's k-th slot. The lowered program's positions differ
+ * (it takes a slot also for a store the C program skips, a quantum arm not taken whose controlled store leaves its
+ * slot as it is, and rails the C program has no counterpart of: an overtaken load copy, a kept a_K, a memset's or
+ * memcpy's byte stores one by one), but each run of the same code on the tape takes them in the same order, so the
+ * C program's k-th store meets the slot its own k-th store of the earlier run left, as the lowered store meets its
+ * fixed position's (R in one function and cq_invert(R) as a textual copy, as CQ.h's DO_UNDO idiom writes it, alike).
+ * §6 compares cells and registers, and tape rails only as kept.
+ * shortcut: two runs on one tape whose C programs execute different store sequences (a quantum arm taken in one run and
+ * not in the other) pair the slots differently from the lowered program; rule 17 promises the tape clean only where
+ * both runs ran under the same control. Upgrade with the first program that needs it. */
+#define TP_MAX 32
+#define TP_SLOTS ((size_t)1 << 16)
+#define TP_MEM ((size_t)1 << 22)
+typedef struct { int32_t id; uint32_t pos, off, n; } tp_slot_t;
+static int32_t tp_open[TP_MAX], tp_site;
+static uint32_t tp_cur[TP_MAX];             /* the open regions' cursors */
+static int tp_depth;
+static size_t tp_nslot, tp_memn;            /* in __DATA: put back per sample */
+static tp_slot_t *tp_slots;                 /* off __DATA, mapped once */
+static unsigned char *tp_mem;
+static int tp_in(const void *p, uint64_t n) {
+    return tp_mem && (const unsigned char *)p >= tp_mem && (const unsigned char *)p + n <= tp_mem + TP_MEM;
+}
+
 #define RI_MAX 32          /* regions open at once */
 #define RI_REGS 64         /* registers (SSA) per region */
 #define RI_CELLS 64        /* cells per region */
-#define RI_ROUNDS 64       /* runs of one region instance */
+#define RI_ROUNDS 64       /* guess rounds of one region instance */
+#define RI_ORBIT 4096      /* orbit runs of one region instance, after the guess rounds */
 #define RI_TB ((size_t)256 << 20)
 #define RI_UL ((size_t)256 << 20)
 #define RI_EV ((size_t)1 << 20)
-enum { RK_ADD = 0, RK_SUB = 1, RK_XOR = 2, RK_SET = 3, RK_ROT = 4 };
+enum { RK_ADD = 0, RK_SUB = 1, RK_XOR = 2, RK_SET = 3, RK_ROT = 4, RK_TAPE = 5 };
 typedef struct { void *slot; unsigned bits; uint64_t s, g, cur; } ri_reg;
 typedef struct { uintptr_t addr; unsigned n; uint64_t s0, s, g, cur; } ri_cell;
-typedef struct { int who; int kind; uint64_t o; } ri_ev;   /* who: a register's index, or -1 - a cell's */
+/* who: a register's index, or -1 - a cell's; RK_TAPE (a store in a tape region): who the cells, who2 the tape slot (a cell
+ * of the region too, at its address in tp_mem), o the stored value: slot <-> cells; cells ^= o */
+typedef struct { int who; int kind; uint64_t o; int who2; } ri_ev;
 typedef struct {
     int loop;                 /* the region has its __cqo_rend: it can run again */
     int round;
+    int orbit;                /* runs from s, F(s), ... so far (0: the guess rounds) */
+    uint64_t gh[RI_ROUNDS];   /* the guess rounds' starts, hashed: a repeat ends them */
     size_t tb0, ul0, ev0;
     uintptr_t sp;             /* the stack below it holds the frames of the region's callees */
     off_t out0;               /* the program's stdout file at the begin */
@@ -927,6 +991,8 @@ typedef struct {
     long reach[MAXSKEY];      /* the theta reaches at the begin */
     int nmk;                  /* measure sites reached this run */
     unsigned char mk[1024];   /* their kinds in the first run (rule 2's collapse is decided there, not put back) */
+    uint32_t tpcur;           /* the innermost tape region's cursor and the depth at the begin (tape regions, above) */
+    int tpdepth;
 } ri_inst;
 static void ri_kstate(void *I, int save); /* the cutoff and activation records (after their definitions, below) */
 static ri_inst *ri;           /* RI_MAX of them, off __DATA (ri_depth, in __DATA, is put back per sample) */
@@ -942,7 +1008,10 @@ __attribute__((constructor(102))) static void ri_init(void) {
     ri_tbuf = mmap(0, RI_TB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     ri_ul = mmap(0, RI_UL, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     ri_evs = mmap(0, RI_EV * sizeof *ri_evs, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    if (ri == MAP_FAILED || ri_tbuf == MAP_FAILED || ri_ul == MAP_FAILED || ri_evs == MAP_FAILED) {
+    tp_slots = mmap(0, TP_SLOTS * sizeof *tp_slots, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    tp_mem = mmap(0, TP_MEM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (ri == MAP_FAILED || ri_tbuf == MAP_FAILED || ri_ul == MAP_FAILED || ri_evs == MAP_FAILED ||
+        tp_slots == MAP_FAILED || tp_mem == MAP_FAILED) {
         fprintf(stderr, "cqo: mmap\n");
         raise(SIGKILL);
     }
@@ -979,7 +1048,7 @@ static int ri_dead(uintptr_t a, uintptr_t sp) {
 }
 static void ri_undo(const void *p, uint64_t n) {
     if (n == 0 || ri_dead((uintptr_t)p, ri[ri_depth - 1].sp)) return;
-    if (in_bounds(p, n)) { ri_undo1(p, n); return; }
+    if (in_bounds(p, n) || tp_in(p, n)) { ri_undo1(p, n); return; }
     for (uint64_t i = 0; i < n; ++i)
         if (in_bounds((const char *)p + i, 1)) ri_undo1((const unsigned char *)p + i, 1);
 }
@@ -1009,15 +1078,18 @@ static void ri_fail(ri_inst *I, const char *why) { if (!I->fail) I->fail = why; 
 static void ri_push(uintptr_t sp) {
     if (ri_depth == RI_MAX) { note("internal cq_invert regions nested deeper than %d", RI_MAX); _exit(95); }
     ri_inst *I = &ri[ri_depth];
-    I->loop = 0, I->round = 0;
+    I->loop = 0, I->round = 0, I->orbit = 0;
     I->tb0 = ri_tb_n, I->ul0 = ri_ul_n, I->ev0 = ri_ev_n;
     I->sp = sp;
-    I->out0 = lseek(1, 0, SEEK_CUR);
+    /* its size, not the offset: fd 1 is O_APPEND and emit_stdout truncates it per sample (the offset stays past the end) */
+    struct stat st;
+    I->out0 = fstat(1, &st) == 0 ? st.st_size : -1;
     I->arena0 = arena_top, I->heap0 = heap_objs.n;
     I->nrot = n_rotations, I->nmeas = n_measured;
     I->nreg = I->ncell = 0, I->nmk = 0, I->nfl = 0, I->ofl = 0, I->evfl = 0, I->childfl = 0, I->fail = 0;
     for (int i = 0; i < nskeys; ++i) I->reach[i] = skeys[i].reach;
     I->jbset = 0;
+    I->tpcur = tp_depth ? tp_cur[tp_depth - 1] : 0, I->tpdepth = tp_depth;
     ++ri_depth;
     ri_kstate(I, 1);
 }
@@ -1041,7 +1113,7 @@ static int ri_cellix(ri_inst *I, uintptr_t a, unsigned n, uint64_t first) {
 static void ri_event(ri_inst *I, int who, int kind, uint64_t o) {
     (void)I;
     if (ri_ev_n == RI_EV) { note("internal a cq_invert region makes more than %zu updates", RI_EV); _exit(95); }
-    ri_evs[ri_ev_n++] = (ri_ev){who, kind, o};
+    ri_evs[ri_ev_n++] = (ri_ev){who, kind, o, 0};
 }
 
 /* OracleInstr.cpp invertRegions: a register of the region, right after its begin's site (its slot holds its value). */
@@ -1130,7 +1202,11 @@ static int ri_guess(ri_inst *I) {
     for (int i = 0; i < I->ncell; ++i) g[RI_REGS + i] = I->cell[i].g, I->cell[i].g = I->cell[i].s;
     for (size_t k = ri_ev_n; k-- > I->ev0;) {
         ri_ev *e = &ri_evs[k];
-        if (e->who >= 0) {
+        if (e->kind == RK_TAPE) {   /* (cells, slot) -> (slot ^ o, cells) undone: (cells, slot) <- (slot, cells ^ o) */
+            ri_cell *c = &I->cell[-1 - e->who], *t = &I->cell[-1 - e->who2];
+            uint64_t m = ri_mask(c->n * 8), cg = c->g;
+            c->g = t->g & m, t->g = (cg ^ e->o) & m;
+        } else if (e->who >= 0) {
             ri_reg *r = &I->reg[e->who];
             r->g = ri_inv(e->kind, r->g, e->o) & ri_mask(r->bits);
         } else {
@@ -1144,6 +1220,36 @@ static int ri_guess(ri_inst *I) {
     return same;
 }
 
+static uint64_t ri_ghash(ri_inst *I) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < I->nreg; ++i) h = (h ^ I->reg[i].g) * 1099511628211ull;
+    for (int i = 0; i < I->ncell; ++i) h = (h ^ I->cell[i].g) * 1099511628211ull;
+    return h;
+}
+/* After ri_guess: a start the guess rounds took before (they cycle) or the last round turns to the orbit, from s. */
+static void ri_repeat(ri_inst *I) {
+    int rep = I->round + 1 >= RI_ROUNDS;
+    uint64_t h = ri_ghash(I);
+    for (int r = 0; r <= I->round; ++r) rep |= I->gh[r] == h;
+    if (!rep) return;
+    for (int i = 0; i < I->nreg; ++i) I->reg[i].g = I->reg[i].s;
+    for (int i = 0; i < I->ncell; ++i) I->cell[i].g = I->cell[i].s;
+    I->orbit = 1;
+}
+/* The next start after a run from g that did not end at s (above: guess rounds, then the orbit of s). */
+static void ri_next(ri_inst *I) {
+    if (!I->orbit) {
+        I->gh[I->round] = ri_ghash(I);
+        ri_guess(I);
+        ri_repeat(I);
+        return;
+    }
+    if (I->orbit++ >= RI_ORBIT)
+        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
+    for (int i = 0; i < I->nreg; ++i) I->reg[i].g = I->reg[i].cur;   /* F(g) */
+    for (int i = 0; i < I->ncell; ++i) I->cell[i].g = I->cell[i].cur;
+}
+
 /* Put the run's effects back; the region runs again from its header, from the guess ri_guess made. */
 static void ri_again(ri_inst *I) {
     ri_rewind(I->ul0, I->sp);
@@ -1155,6 +1261,8 @@ static void ri_again(ri_inst *I) {
     if (heap_objs.n > I->heap0) heap_objs.n = I->heap0;
     ri_tb_n = I->tb0;
     ri_ev_n = I->ev0;
+    tp_depth = I->tpdepth;
+    if (tp_depth) tp_cur[tp_depth - 1] = I->tpcur;
     n_rotations = I->nrot, n_measured = I->nmeas;
     for (int i = 0; i < nskeys; ++i) skeys[i].reach = I->reach[i];
     ri_kstate(I, 0);
@@ -1180,9 +1288,11 @@ static int ri_cut(void) {
     if (!I->jbset) return 0;
     if (I->fail) ri_die(I, 0);
     if (I->round == 0) I->ofl = I->nfl;
+    if (I->orbit)   /* a cut run of the orbit has no F(g) to go on from */
+        ri_die(I, "F(s*) != s: a run of the orbit of s is cut at K (CR rule 14)");
+    I->gh[I->round] = ri_ghash(I);
     if (ri_guess(I)) return 0;
-    if (I->round + 1 >= RI_ROUNDS)
-        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
+    ri_repeat(I);
     ri_again(I);
     return 1;
 }
@@ -1203,9 +1313,7 @@ int32_t __cqo_rend(void) {
     if (I->round == 0 && I->ofl > 0 && I->evfl > 0)
         ri_die(I, "unimplemented: a register updated in place both before and after a flush point of a cq_invert region");
     if (I->childfl) ri_die(I, "unimplemented: a flush point inside a nested region of a cq_invert region that runs again");
-    if (I->round + 1 >= RI_ROUNDS)
-        ri_die(I, "F(s*) != s: no run of the region from a start it computed ends with the registers at their values s");
-    ri_guess(I);
+    ri_next(I);
     ri_again(I);
     return 1;
 }
@@ -1250,7 +1358,70 @@ static void ri_pop(void) {
     }
 }
 
+/* tape regions (above, before RI_MAX) */
+void __cqo_tbegin(int32_t id) {
+    if (tp_depth == TP_MAX) { note("internal tape regions nested deeper than %d", TP_MAX); _exit(95); }
+    tp_open[tp_depth] = id, tp_cur[tp_depth] = 0;
+    ++tp_depth;
+}
+void __cqo_tend(void) {
+    if (tp_depth) --tp_depth;
+}
+void __cqo_tsite(int32_t site) { tp_site = site + 1; }
+static int32_t tp_take(void) {
+    int32_t s = tp_site;
+    tp_site = 0;
+    return s;
+}
+/* A store of v (n bytes at p, inside its object) at tape site `site` (0: none): with a tape region open the gate
+ * `slot <-> cells; cells ^= v`, per store of `chunk` bytes. 0 when it is no tape store. */
+static int tp_store(int32_t site, void *p, uint64_t n, const void *v, unsigned chunk) {
+    if (!site || !tp_depth || !n) return 0;
+    int32_t id = tp_open[tp_depth - 1];
+    uint32_t pos = tp_cur[tp_depth - 1]++;
+    tp_slot_t *sl = 0;
+    for (size_t i = 0; i < tp_nslot && !sl; ++i)
+        if (tp_slots[i].id == id && tp_slots[i].pos == pos) sl = &tp_slots[i];
+    if (!sl) {
+        if (tp_nslot == TP_SLOTS || tp_memn + n > TP_MEM) { note("internal tape slots pass %zu bytes", TP_MEM); _exit(95); }
+        sl = &tp_slots[tp_nslot++];
+        *sl = (tp_slot_t){id, pos, (uint32_t)tp_memn, (uint32_t)n};
+        memset(tp_mem + tp_memn, 0, n);
+        tp_memn += n;
+    }
+    if (sl->n != n) { note("internal a tape store at another width than its first run's"); _exit(95); }
+    unsigned char *c = p, *t = tp_mem + sl->off;
+    const unsigned char *vb = v;
+    if (ri_depth) {
+        ri_undo(t, n);   /* the cells: the caller's */
+        ri_inst *I = &ri[ri_depth - 1];
+        if (!ri_dead((uintptr_t)p, I->sp))
+            for (uint64_t k = 0; k < n; k += chunk) {
+                unsigned w = n - k < chunk ? (unsigned)(n - k) : chunk;
+                uint64_t old = ri_rd(c + k, w), so = ri_rd(t + k, w), vv = ri_rd(vb + k, w);
+                int ci = ri_cellix(I, (uintptr_t)(c + k), w, old), ti = ri_cellix(I, (uintptr_t)(t + k), w, so);
+                if (old != I->cell[ci].cur || so != I->cell[ti].cur) {
+                    ri_fail(I, "a store in a tape region reads cells or a slot other than the region's");
+                    break;
+                }
+                if (ri_ev_n == RI_EV) { note("internal a cq_invert region makes more than %zu updates", RI_EV); _exit(95); }
+                ri_evs[ri_ev_n++] = (ri_ev){-1 - ci, RK_TAPE, vv, -1 - ti};
+                I->cell[ci].cur = so ^ vv, I->cell[ti].cur = old;
+            }
+    }
+    for (uint64_t k = 0; k < n; ++k) {
+        unsigned char old = c[k];
+        c[k] = t[k] ^ vb[k];
+        t[k] = old;
+    }
+    return 1;
+}
+
+/* on: bit 0 a flush point is reached; bit 1 every flush point it stands for is a store, which a tape region makes a
+ * recorded gate instead (CR rule 17 Memory) */
 void __cqo_flush(int32_t on) {
+    if ((on & 2) && tp_depth) return;
+    on &= 1;
     if (on) ri_flush();
     if (trips_only || !on || iv_depth <= 0) return;
     out_line(trace_fd, "{\"ev\":\"flush\"}");
@@ -1429,13 +1600,16 @@ static void kloop_record(const char *id, long long n, int capped, uint64_t path)
     if (trips_only && !capped && trip_seen(id, n, 1)) { next_act(id, path); return; }
     jsonstr(l, sizeof l, id);
     long act = next_act(id, path);
+    /* "tape": the activation runs in a tape region, its a_K the tape's rail (CR rule 5 Tape region), which a later
+     * cq_invert run on the tape clears: compare asks no kept rail of its own for it */
+    const char *tape = tp_depth ? ",\"tape\":true" : "";
     if (capped)
         snprintf(line, sizeof line,
-                 "{\"ev\":\"kloop\",\"loop\":%s,\"act\":%ld,\"n\":%lld,\"capped\":true,\"cut\":%ld,\"mcut\":%ld}",
-                 l, act, n, n_rotations, n_measured);
+                 "{\"ev\":\"kloop\",\"loop\":%s,\"act\":%ld,\"n\":%lld,\"capped\":true,\"cut\":%ld,\"mcut\":%ld%s}",
+                 l, act, n, n_rotations, n_measured, tape);
     else
-        snprintf(line, sizeof line, "{\"ev\":\"kloop\",\"loop\":%s,\"act\":%ld,\"n\":%lld,\"capped\":false}",
-                 l, act, n);
+        snprintf(line, sizeof line, "{\"ev\":\"kloop\",\"loop\":%s,\"act\":%ld,\"n\":%lld,\"capped\":false%s}",
+                 l, act, n, tape);
     out_line(trace_fd, line);
 }
 

@@ -359,6 +359,7 @@ private:
   // on every trip (planRegionCase3); the spine gates their update under the trip rail.
   DenseSet<const PHINode *> reg3;
   void planRegionCase3(Loop &L);
+  void planRegionRegisters(Loop &L);
   // cq-vmsoe (CR rules 3, 10, 17): a carried view of one narrow register inside a cq_invert region (a bool item bit -O1
   // widened to a byte around its trip's state preparation): the header phi is a view of the register's rail (Shared::views),
   // rotated in place in the trip, its merge a view merge (rule 10 through rule 3); nothing carried. phi -> the rail; and
@@ -516,15 +517,232 @@ void Unit::planRegionCase3(Loop &L) {
   }
 }
 
+// CR rule 17 (cq-ng1no): in an open region, an outermost classically bounded loop's carried value whose initial value is a
+// register of the region, dead at the loop's entry, and whose trip update is a chain of in-place steps: an add, xor or sub of
+// a chain value (operand 0 of a sub) whose other operand does not read the chain, in a quantum arm too (the select of an
+// update with the arm's flag), and merges of chain values (the register's rail on every edge). Its trip predicates do not
+// read the chain; a chain value is read otherwise only in the trip (a value made from it is uncomputed there, read by the
+// trip or by another register's step), and the next value after the loop, where it reaches the region's end. The register's
+// rail on every trip (no carried rail), each step its gate (regionInPlace, regionMerge), nothing pushed, nothing copied out.
+void Unit::planRegionRegisters(Loop &L) {
+  spine::Shared &sh = spine::shared(ctx);
+  BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
+  if (sh.regions.empty() || nested || inTrip || !U.invertOpen() || !pre || !latch)
+    return;
+  const bool shape = exits::liveExiting(L) == latch && exits::unitOf(L).abort.empty();
+  struct Cand {
+    PHINode *p;
+    SmallPtrSet<const Value *, 8> C;
+    SmallVector<const Instruction *, 4> steps;
+  };
+  std::vector<Cand> cands;
+  for (PHINode &p : header->phis()) {
+    if (!shape || !isQ(&p) || !p.getType()->isIntegerTy() || r6Of(&p) || viewCarried.count(&p) || reg3.count(&p))
+      continue;
+    const Value *init = p.getIncomingValueForBlock(pre);
+    auto bi = sh.binds.find(init);
+    if (bi == sh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle || !U.recorded(bi->second.front().v) ||
+        !U.regionRegister(U.idOf(bi->second.front().v)) || !initDead(L, init, &p))
+      continue;
+    auto *nx = dyn_cast<Instruction>(p.getIncomingValueForBlock(latch));
+    if (!nx || !L.contains(nx) || nx == &p)
+      continue;
+    Cand c{&p, {}, {}};
+    c.C.insert(&p);
+    std::function<bool(const Value *, unsigned)> readsC = [&](const Value *v, unsigned depth) -> bool {
+      if (c.C.count(v))
+        return true;
+      auto *x = dyn_cast<Instruction>(v);
+      if (!x || !L.contains(x) || depth > 32 || (isa<PHINode>(x) && x->getParent() == header))
+        return false;
+      return any_of(x->operands(), [&](const Use &u) { return readsC(u.get(), depth + 1); });
+    };
+    bool ok = true;
+    for (bool grew = true; grew && ok;) {
+      grew = false;
+      for (BasicBlock *b : L.blocks())
+        for (Instruction &I : *b) {
+          if (c.C.count(&I))
+            continue;
+          if (auto *V = dyn_cast<PHINode>(&I)) {
+            if (b != header && all_of(V->incoming_values(), [&](const Value *x) { return c.C.count(x); })) {
+              c.C.insert(V);
+              grew = true;
+            }
+            continue;
+          }
+          // A rotation of a chain value with a classical angle (rule 10: the Ry on the register's rail in place).
+          if (auto *th = dyn_cast<CallInst>(&I); th && th->arg_size() == 2 && c.C.count(th->getArgOperand(0)) &&
+                                                  calls::classify(*th, ctx.T, ctx.S) == calls::Class::Theta &&
+                                                  !isQ(th->getArgOperand(1))) {
+            c.C.insert(th);
+            grew = true;
+            continue;
+          }
+          auto *bo = dyn_cast<BinaryOperator>(&I);
+          unsigned opc = bo ? bo->getOpcode() : 0;
+          if (!bo || !(opc == Instruction::Add || opc == Instruction::Xor || opc == Instruction::Sub) ||
+              bo->getOperand(0) == bo->getOperand(1))
+            continue;
+          for (unsigned k = 0; k < (opc == Instruction::Sub ? 1u : 2u); ++k)
+            if (c.C.count(bo->getOperand(k)) && !readsC(bo->getOperand(1 - k), 0)) {
+              c.C.insert(bo);
+              c.steps.push_back(bo);
+              grew = true;
+              break;
+            }
+        }
+    }
+    if (!c.C.count(nx) || c.steps.empty())
+      continue;
+    // One step per old value (of several updates of one old value only the last is the gate, rule 17), and the branches
+    // of the trip do not read the chain.
+    for (const Value *v : c.C)
+      ok &= count_if(v->users(), [&](const User *u) { return is_contained(c.steps, u); }) <= 1;
+    DominatorTree &DT = sh.dt(F);
+    for (BasicBlock *b : L.blocks())
+      if (!isa<BranchInst>(b->getTerminator()))
+        ok = false;
+    for (const Value *v : c.C) {
+      auto *V = dyn_cast<PHINode>(v);
+      if (!V || V == c.p)
+        continue;
+      BasicBlock *d = V->getIncomingBlock(0);
+      for (unsigned i = 1; i < V->getNumIncomingValues(); ++i)
+        d = DT.findNearestCommonDominator(d, V->getIncomingBlock(i));
+      auto *br = d ? dyn_cast<BranchInst>(d->getTerminator()) : nullptr;
+      ok &= br && (!br->isConditional() || !readsC(br->getCondition(), 0));
+    }
+    // The image reaches the end: the next value is read after it.
+    ok &= rolled::readAfterInvertEnd(top, nx);
+    if (ok)
+      cands.push_back(std::move(c));
+  }
+  // A reader of a chain value that is no step: what it makes reaches no header phi and nothing after the loop, except as
+  // an operand of a register's step (that register's gate reads it; it is uncomputed in the trip).
+  auto stepOfAny = [&](const Value *v) {
+    if (sh.regionBoolXor.count(v))
+      return true;
+    for (const Cand &c : cands)
+      if (is_contained(c.steps, v) || (isa<PHINode>(v) && c.C.count(v)))
+        return true;
+    return false;
+  };
+  std::function<bool(const Value *, unsigned)> tripLocal = [&](const Value *v, unsigned depth) {
+    if (depth > 32)
+      return false;
+    return all_of(v->users(), [&](const User *u) {
+      auto *ui = dyn_cast<Instruction>(u);
+      if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == header))
+        return false;
+      if (stepOfAny(ui))
+        return true;
+      if (auto *z = dyn_cast<ZExtInst>(ui); z && z->hasOneUse() && sh.regionBoolXor.count(z->user_back()))
+        return true;
+      return ui->getType()->isVoidTy() || tripLocal(ui, depth + 1);
+    });
+  };
+  auto candOk = [&](const Cand &c) {
+    bool ok = true;
+    const Value *nx = c.p->getIncomingValueForBlock(latch);
+    for (const Value *v : c.C)
+      for (const User *u : v->users()) {
+        auto *ui = dyn_cast<Instruction>(u);
+        if (!ui)
+          return false;
+        if (c.C.count(ui) || ui == c.p)
+          continue;
+        if (!L.contains(ui)) {
+          ok &= v == nx;
+          continue;
+        }
+        // Carried into the next trip by another header phi (the next trip's operand would read the old value): no.
+        if (isa<PHINode>(ui) && ui->getParent() == header)
+          return false;
+        if (stepOfAny(ui) || ui->isTerminator())
+          continue;
+        ok &= !ui->getType()->isVoidTy() && tripLocal(ui, 0);
+      }
+    return ok;
+  };
+  // To a fixed point: a candidate that fails makes its steps no steps for the others.
+  for (bool dropped = true; dropped;) {
+    dropped = false;
+    for (size_t i = 0; i < cands.size(); ++i)
+      if (!candOk(cands[i])) {
+        cands.erase(cands.begin() + i);
+        dropped = true;
+        break;
+      }
+  }
+  for (Cand &c : cands) {
+    reg3.insert(c.p);
+    for (const Value *v : c.C)
+      sh.regionLoopPhis.insert(v);
+  }
+  // A view-carried register (planCarriedViews) read by a quantum carried value that is not updated in place: that value's
+  // trip rails read the register's rail and would be undone by the reverse loop after later trips changed it. The view is
+  // planned no more (the loop lowers as before).
+  DominatorTree &DT = sh.dt(F);
+  for (PHINode &hp : header->phis()) {   // IR order: the output is deterministic
+    auto it = viewCarried.find(&hp);
+    if (it == viewCarried.end())
+      continue;
+    const PHINode *vp = it->first;
+    Value *R = it->second;
+    SmallPtrSet<const Value *, 8> chainV{vp};
+    for (auto &[v, vw] : sh.views)
+      if (vw.rail == R && isa<Instruction>(v) && L.contains(cast<Instruction>(v)))
+        chainV.insert(v);
+    std::function<bool(const Value *, unsigned)> dep = [&](const Value *v, unsigned depth) -> bool {
+      if (chainV.count(v))
+        return true;
+      auto *x = dyn_cast<Instruction>(v);
+      if (!x || !L.contains(x) || depth > 32 || (isa<PHINode>(x) && x->getParent() == header))
+        return false;
+      if (auto *ph = dyn_cast<PHINode>(x); ph && ph->getNumIncomingValues() > 1) {
+        BasicBlock *d = ph->getIncomingBlock(0);
+        for (unsigned i = 1; i < ph->getNumIncomingValues(); ++i)
+          d = DT.findNearestCommonDominator(d, ph->getIncomingBlock(i));
+        if (auto *br = d ? dyn_cast<BranchInst>(d->getTerminator()) : nullptr;
+            br && br->isConditional() && dep(br->getCondition(), depth + 1))
+          return true;
+      }
+      return any_of(x->operands(), [&](const Use &u) { return dep(u.get(), depth + 1); });
+    };
+    bool bad = false;
+    for (PHINode &q : header->phis())
+      if (&q != vp && isQ(&q) && !viewCarried.count(&q) && !reg3.count(&q) && !r6Of(&q))
+        bad |= dep(q.getIncomingValueForBlock(latch), 0);
+    if (!bad)
+      continue;
+    viewCarried.erase(vp);
+    SmallVector<const Value *, 4> gone;
+    for (auto &[v, vw] : sh.views)
+      if (vw.rail == R && chainV.count(v))
+        gone.push_back(v);
+    for (const Value *v : gone) {
+      sh.views.erase(v);
+      viewMerges.erase(v);
+      if (auto *z = dyn_cast<ZExtInst>(v))
+        sh.regionBoolXor.erase(z->getOperand(0));
+    }
+  }
+}
+
 void Unit::planCarriedViews(Loop &L) {
   spine::Shared &sh = spine::shared(ctx);
   BasicBlock *header = L.getHeader(), *latch = L.getLoopLatch(), *pre = L.getLoopPredecessor();
   if (sh.regions.empty() || nested || inTrip || !U.invertOpen() || !pre || !latch)
     return;
+  // CR rule 17 (cq-ng1no): the trip's chain of the register's in-place steps, as views of its rail: a state preparation
+  // zext(cq_theta(trunc y)) merged with y (rule 10), and the bool xor zext(icmp ne y, z), z in {0, 1} not read from the
+  // chain (the gate copy_i1(z, R)). Each chain value is read by the chain, by a trunc to the register's width, or (the
+  // next value) after the loop.
   for (PHINode &p : header->phis()) {
     auto *z = dyn_cast<ZExtInst>(p.getIncomingValueForBlock(pre));
-    auto *V = dyn_cast<PHINode>(p.getIncomingValueForBlock(latch));
-    if (!isQ(&p) || !p.getType()->isIntegerTy() || !z || !V || !L.contains(V) || V->getParent() == header)
+    auto *nx = dyn_cast<Instruction>(p.getIncomingValueForBlock(latch));
+    if (!isQ(&p) || !p.getType()->isIntegerTy() || !z || !nx || !L.contains(nx) || nx == &p)
       continue;
     unsigned M = z->getSrcTy()->getIntegerBitWidth();
     auto bi = sh.binds.find(z->getOperand(0));
@@ -535,25 +753,91 @@ void Unit::planCarriedViews(Loop &L) {
       auto *t = dyn_cast<TruncInst>(u);
       return t && t->getDestTy()->getIntegerBitWidth() == M;
     };
-    // The trip's state preparation: zext(cq_theta(trunc p)), merged with p itself.
+    SmallPtrSet<const Value *, 8> C{&p};
+    SmallVector<const PHINode *, 2> merges;
+    SmallVector<const ICmpInst *, 2> xors;
+    SmallPtrSet<const Value *, 4> preps;
+    // The trip's state preparation: zext(cq_theta(trunc y)), y of the chain.
     auto prep = [&](const Value *x) {
       auto *zz = dyn_cast<ZExtInst>(x);
       auto *th = zz ? dyn_cast<CallInst>(zz->getOperand(0)) : nullptr;
       auto *t = th && th->arg_size() == 2 ? dyn_cast<TruncInst>(th->getArgOperand(0)) : nullptr;
-      return t && t->getOperand(0) == &p && calls::classify(*th, ctx.T, ctx.S) == calls::Class::Theta &&
+      return t && C.count(t->getOperand(0)) && calls::classify(*th, ctx.T, ctx.S) == calls::Class::Theta &&
              zz->hasOneUse() && th->hasOneUse();
     };
-    bool ok = all_of(V->incoming_values(), [&](const Value *x) { return x == &p || prep(x); }) &&
-              any_of(V->incoming_values(), [&](const Value *x) { return prep(x); });
-    for (const User *u : p.users())
-      ok &= u == V || narrowTrunc(u);
-    for (const User *u : V->users())
-      ok &= u == &p || narrowTrunc(u);
+    // Does v read the chain, inside the trip (a header phi is the previous trip's value: another register's)?
+    std::function<bool(const Value *, unsigned)> readsC = [&](const Value *v, unsigned depth) -> bool {
+      if (C.count(v))
+        return true;
+      auto *x = dyn_cast<Instruction>(v);
+      if (!x || !L.contains(x) || depth > 32 || (isa<PHINode>(x) && x->getParent() == header))
+        return false;
+      return any_of(x->operands(), [&](const Use &u) { return readsC(u.get(), depth + 1); });
+    };
+    auto bit = [&](const Value *w) {   // z in {0, 1} at width M = 1
+      if (auto *c = dyn_cast<ConstantInt>(w))
+        return c->getValue().ule(1);
+      auto *wz = dyn_cast<ZExtInst>(w);
+      return wz && wz->getSrcTy()->isIntegerTy(1);
+    };
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (BasicBlock *b : L.blocks())
+        for (Instruction &I : *b) {
+          if (C.count(&I) || &I == &p)
+            continue;
+          if (auto *V = dyn_cast<PHINode>(&I)) {
+            if (b != header && all_of(V->incoming_values(), [&](const Value *x) { return C.count(x) || prep(x); }) &&
+                any_of(V->incoming_values(), [&](const Value *x) { return C.count(x); })) {
+              for (const Value *x : V->incoming_values())
+                if (!C.count(x))
+                  preps.insert(x);
+              C.insert(V);
+              merges.push_back(V);
+              grew = true;
+            }
+            continue;
+          }
+          auto *B = dyn_cast<ZExtInst>(&I);
+          auto *cmp = B ? dyn_cast<ICmpInst>(B->getOperand(0)) : nullptr;
+          if (M != 1 || !cmp || cmp->getPredicate() != CmpInst::ICMP_NE || B->getType() != p.getType() ||
+              !cmp->hasOneUse())
+            continue;
+          for (unsigned k = 0; k < 2; ++k)
+            if (C.count(cmp->getOperand(k)) && bit(cmp->getOperand(1 - k)) && !readsC(cmp->getOperand(1 - k), 0)) {
+              C.insert(B);
+              xors.push_back(cmp);
+              grew = true;
+              break;
+            }
+        }
+    }
+    if (!C.count(nx))
+      continue;
+    bool ok = true;
+    for (const Value *c : C)
+      for (const User *u : c->users()) {
+        auto *ui = dyn_cast<Instruction>(u);
+        if (!ui)
+          ok = false;
+        else if (!L.contains(ui))
+          ok &= c == nx;   // the next value, read after the loop
+        else if (ui == &p)
+          ok &= c == nx;
+        else
+          ok &= C.count(ui) || narrowTrunc(ui) || is_contained(xors, ui) ||
+                any_of(preps, [&](const Value *x) { return cast<ZExtInst>(x)->getOperand(0) == ui; });
+      }
     if (!ok)
       continue;
     viewCarried[&p] = R;
-    viewMerges.insert(V);
     sh.views[&p] = spine::Shared::View{R, M};
+    for (const PHINode *V : merges)
+      viewMerges.insert(V);
+    for (const ICmpInst *cmp : xors) {
+      sh.regionBoolXor.insert(cmp);
+      sh.views[cmp->user_back()] = spine::Shared::View{R, M};
+    }
   }
 }
 
@@ -1454,6 +1738,8 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   reg3.clear();
   if (outermost && !inTrip && c == Case::ClassicalBoundQuantumExit)
     planRegionCase3(L);
+  if (outermost && !inTrip && c == Case::ClassicalBound)
+    planRegionRegisters(L);
     if (c != Case::ClassicalBoundQuantumExit)
       planRuleSixMerges(L);
 
@@ -4386,6 +4672,19 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
         U.leaveScope(sg.scope, segs.front().bb);
     if (c == Case::ClassicalBound && !nested && !inTrip)
       cleanInvariantOnExit(L);
+    // cq-ng1no (CR rules 3, 17): a register's next value that is a zext view of its rail (a bool xor) read wide after the
+    // loop: the zext of the rail, taken here (inside a region it is a value made in it, recomputed after the end from the
+    // rail, Dispatch's wideView).
+    for (const Instruction *v : liveOut) {
+      auto vw = spine::shared(ctx).views.find(v);
+      if (!isa<ZExtInst>(v) || vw == spine::shared(ctx).views.end() || vw->second.cell || ctx.bound(v))
+        continue;
+      abi::TemplateSpec spec;
+      spec.op = "zext";
+      spec.w = RailType{Kind::Int, vw->second.bits};
+      spec.to = railOf(v->getType());
+      ctx.bind(v, ctx.emitTemplate(spec, {Operand{vw->second.rail, true}}));
+    }
     if (cx) {
       // One fresh block per exit edge, where the edge's value of each exit phi is read: a classical one by a phi of T,
       // a rail copied out (alloc + copy; a classical incoming the seed itself), the copy an output of the loop.

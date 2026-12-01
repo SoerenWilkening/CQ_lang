@@ -526,7 +526,7 @@ def _host_defines(name: str) -> bool:
 
 
 # Provided by the instrumentation or the runtime, never modelled.
-_PROVIDED = re.compile(r"^(llvm\.|__cqo_|cqd_fx_|cqd_in_|cq_theta_|cq_measure_|cq_phi$|__cq_invert_)")
+_PROVIDED = re.compile(r"^(llvm\.|__cqo_|cqd_fx_|cqd_in_|cq_theta_|cq_measure_|cq_phi$|__cq_invert_|__cq_tape_(?:begin|end)$)")
 
 
 def _k_flags(k: Optional[Dict[str, int]], k_default: Optional[int]) -> List[str]:

@@ -142,7 +142,9 @@ record self-contained; values are hex bit patterns or ints):
   list, missing = []. One record per activation (act: its identity over the samples, the call sites leading
   to it and the how-many-th there, cqo_rt.c next_act; no order) of a quantum-exit loop or quantum-depth recursion
   that the C program begins:
-    {"loop": id, "act": int, "n": int, "capped": bool, "cut": int, "mcut": int}
+    {"loop": id, "act": int, "n": int, "capped": bool, "cut": int, "mcut": int[, "tape": true]}
+  ("tape": the activation ran inside a tape region, whose a_K is a tape rail, cq-4xyix: the a_K rule below asks no
+  rail of its own for it; the cut is applied as for any record)
   loop is the T1 loop id "<fn>:<header>" (a recursion is "<fn>:recursion", cq-arch T2; compare reads
   it as an opaque string). act is the 0-based ordinal of this activation among the activations of
   the same loop in the sample, in execution order (a loop nested in a K-loop is entered once per
@@ -1824,7 +1826,7 @@ def _classes_mod_2pi(vals: Sequence[Fraction], mg: Sequence[float]) -> Optional[
 
 # ---------------------------------------------------------------- the a_K rule (against "c")
 
-_NOT_AK_ROLES = ("measured", "abort", "tape", "tape_slot", "store_kept", "overtaken")
+_NOT_AK_ROLES = ("measured", "abort", "tape", "tape_slot", "tape_keep", "store_kept", "overtaken")
 
 
 def _loops(rr: RunResult) -> List[Dict[str, Any]]:
@@ -1862,7 +1864,9 @@ def _check_ak(o_runs: List[RunResult], c_runs: List[RunResult], ended: Sequence[
     1 where capped, 0 where it is known to have at most K trips (module docstring)."""
     caps = [_cap(rr) for rr in c_runs]
     recs = [{(r["loop"], r["act"]): r["capped"] for r in _loops(rr)} for rr in c_runs]
-    keys = sorted({k for rec in recs for k, c in rec.items() if c})
+    # an activation in a tape region keeps its a_K on the tape (CR rule 5 Tape region): a tape_keep rail, no rail of its own
+    tape = {(r["loop"], r["act"]) for rr in c_runs for r in _loops(rr) if r.get("tape") is True}
+    keys = sorted({k for rec in recs for k, c in rec.items() if c} - tape)
     if not keys:
         return []
     want: Dict[Tuple, List[Optional[int]]] = {}
@@ -1927,7 +1931,8 @@ def _check_ak(o_runs: List[RunResult], c_runs: List[RunResult], ended: Sequence[
 #   kept      measured, frozen (rotated, or a rule-6 image carrying a rotated register's content: rule 19's
 #             FROZEN result a caller keeps, rt/core.c cqe__carry; cq-qhow), abort and tape rails (rule 16),
 #             a bus store's tape slot, its value rail and control rail (tape_slot, store_kept: rule 5
-#             sentence 3), a loading clone's result a change overtook before its twin (rule 18, marked store_kept:
+#             sentence 3), a tape region's rail (tape_keep: rule 5 Tape region, ABI §1.16; whether each reads 0 is
+#             cqcheck user's tape-clean line, user.tape_clean), a loading clone's result a change overtook before its twin (rule 18, marked store_kept:
 #             run.overtaken_twin_module), an overtaken load copy (overtaken: rule 5), kept_entangled (a source received
 #             a non-diagonal gate or a measurement after the rail was written: no _unc can clean it;
 #             rules 5 and 6), rule6_image (an operand a rule-6 clean's inverse read and whose producer's _unc can no
@@ -1956,7 +1961,7 @@ def _check_ak(o_runs: List[RunResult], c_runs: List[RunResult], ended: Sequence[
 #             number of them may stay, each reading 0 as §6 demands there (cq-rdsdj);
 #   leak      anything else: a rail its sources could still clean, left live.
 LIVE_KNOWN_IS_LEAK = False   # owner ruling 2026-11-01 (cq-tt2j): a live rail in a known basis state is no leak
-_KEPT_ROLES = frozenset(("measured", "frozen", "abort", "tape", "tape_slot", "store_kept", "overtaken",
+_KEPT_ROLES = frozenset(("measured", "frozen", "abort", "tape", "tape_slot", "tape_keep", "store_kept", "overtaken",
                          "kept_entangled", "rule6_image", "a_K", "n>K2"))
 _FENV_ROLES = ("fenv_flags", "fenv_mode")
 
