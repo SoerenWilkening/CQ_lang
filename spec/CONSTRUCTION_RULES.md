@@ -515,8 +515,9 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    examples (not a requirement): uncompute as early as the invariant allows.
 
    **Memory.** The bus `M` is ONE linear value (§1.3), and two bus accesses never commute for
-   the compiler: no rule asks at compile time whether two addresses differ (the one run-time test of two
-   classical addresses is the in-place form's *Readers* clause). A *memory version change* is a bus
+   the compiler: no rule asks at compile time whether two addresses differ beyond rule 5 *Distinct
+   cells* (one SSA base, constant offsets, ranges apart; the one run-time test of two classical
+   addresses is the in-place form's *Readers* clause). A *memory version change* is a bus
    store, an in-place form, a plain store or memory intrinsic to a host-resident object (rule
    20), an observable `volatile` store (rule 24), an allocation (rule 16), an effect entry or a host call unless
    LLVM's memory attribute marks the callee as writing no memory (`memory(none)`, `memory(read)`,
@@ -621,10 +622,19 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      values (a `phi` of pointers in the same block names each incoming edge's cell). A store of a
      chain value to its cell stores nothing, and each step is its gate on the cell at the step's
      own position under that position's predicate (two arms rotating one cell under quantum
-     predicates are two controlled Ry on the cell, rule 10), when every chain value is read by
-     the chain alone, no step, other bus access or memory version change lies between a chain
-     value and its reader, and every path from a chain value that is not a load reaches its
-     reader. Otherwise the store is lowered as written.
+     predicates are two controlled Ry on the cell, rule 10), when no step of the chain and no
+     memory version change of the cell lies between a chain value and its reader (a load is none,
+     nor a change of a distinct cell, below), every path from a chain value that is not a load
+     reaches its reader, and no step lies under a branch on a chain value of its trip. The chain
+     may start at the value a preceding store wrote to its cell (*Readers*: the interval then runs
+     from that store). Another reader of a chain value reads ONE plain load of the cell taken at
+     the first such reader, un-copied (sentence 1) before the cell's next step. Otherwise the
+     store is lowered as written.
+   - *Distinct cells* (owner 2026-12-01). Two pointers that are one SSA base value with constant
+     byte offsets whose ranges `[off, off + size)` do not overlap name distinct cells. This is the
+     only compile-time distinction of cells: different base values, a non-constant index, or a
+     fact an analysis proved (aliasing, `noalias`, TBAA) leave two cells possibly one. A store or
+     step to a cell distinct from a chain's cell is no version change for that chain (*Same cell*).
    - *Width casts.* `y = load T p; trunc T y to U` (`nuw`, or a range fact that the high bits
      are 0), the steps at `U`, `zext U to T; store T, p` is the form at width `U` (a `_Bool`
      cell: `qram_swap_i1`, `ry_i1`, `qram_swap_i1`); the high bits stay in the cells (§1.3).
