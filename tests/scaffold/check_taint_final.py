@@ -9,14 +9,19 @@ the module with the preliminary result discarded; then construct. The pass's pri
 Inputs:
   irreducible/irreducible_tainted.ll  @tainted: an irreducible cycle entered on a quantum branch;
                                       @classical: the same cycle on a classical branch.
+
+@classical has rule 19's table clones (CR §1.4, "The row": every function has its all-ones table clone), whose
+branch is quantum, so its working body is made reducible too (10eff1fce; cq-mjw9, 25fbf6f28). Principle 1 holds on
+the output: the lowered @classical is byte-identical to plain `opt` with no passes (PristineBodies).
   CQ_spec examples/01_add_classical_const  a reducible tainted function.
 
 Precondition (always checked): plain `opt -passes=fix-irreducible` rewrites @tainted, so the input
 exercises the changed-CFG path.
 
 Required trace once module taint answers computeTaint and isTainted:
-  irreducible: taint: preliminary / fix-irreducible: changed @tainted (and never @classical) /
-               taint: final (fresh, CFG changed) / construct
+  irreducible: taint: preliminary / fix-irreducible: changed @tainted / one back edge: changed @tainted /
+               fix-irreducible: changed @classical / one back edge: changed @classical /
+               taint: final (fresh, CFG changed) / construct; the lowered @classical as compiled
   reducible:   taint: preliminary / taint: final (preliminary, CFG unchanged) / construct
 After `construct` the run may complete or stop at another module's cq: unimplemented; that is not
 this test's subject.
@@ -62,6 +67,7 @@ def run_lower(opt, plugin, src):
                             "-cq-trace-pipeline", "-S", str(src), "-o", str(out)],
                            capture_output=True, text=True)
         wrote = out.exists() and out.stat().st_size > 0
+        p.lowered = out.read_text() if wrote else ""
     steps, errors = [], []
     for line in p.stderr.splitlines():
         if (m := TRACE.match(line)):
@@ -81,8 +87,11 @@ def check(label, opt, plugin, src, expected):
             print(f"PENDING: {label}: computeTaint is the stub; only 'nothing runs before the "
                   f"preliminary taint' is observed, the final taint is not")
         return
-    if any(s.startswith("fix-irreducible: changed @classical") for s in steps):
-        fail(f"{label}: @classical carries no taint but was rewritten")
+    if "@classical(" in src.read_text():
+        plain = subprocess.run([opt, "-S", str(src)], capture_output=True, text=True).stdout
+        body = function_body(p.lowered, "classical")
+        if not body or body != function_body(plain, "classical"):
+            fail(f"{label}: @classical carries no taint but its own symbol was rewritten")
     if steps[:len(expected)] != expected:
         fail(f"{label}: trace {steps} does not start with {expected}; errors {errors}")
         return
@@ -119,7 +128,8 @@ def main():
         print("ok: precondition: plain fix-irreducible rewrites @tainted")
 
     check("irreducible", a.opt, a.plugin, irr,
-          ["taint: preliminary", "fix-irreducible: changed @tainted",
+          ["taint: preliminary", "fix-irreducible: changed @tainted", "one back edge: changed @tainted",
+           "fix-irreducible: changed @classical", "one back edge: changed @classical",
            "taint: final (fresh, CFG changed)", "construct"])
     check("reducible", a.opt, a.plugin, red,
           ["taint: preliminary", "taint: final (preliminary, CFG unchanged)", "construct"])
