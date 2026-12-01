@@ -45,6 +45,7 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/DemandedBits.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
@@ -53,6 +54,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PatternMatch.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
@@ -1307,6 +1309,143 @@ bool selectOfUpdate(Function &F, LoopInfo &LI) {
   return changed;
 }
 
+// cq-1arj3 (CR rules 3, 6, 14): clang -O1 carries an iM register whose width is no storage width (unsigned _BitInt(15))
+// through a loop as an iN phi, zext on entry and trunc or `and 2^M-1` around its updates. Where nothing reads more than the
+// low M bits of such a chain (DemandedBits), the chain is that register at iM: its phis and add/sub/xor/and/or/mul/select
+// are rewritten at iM (the same value on every bit read), a trunc to iM reads the narrow value, any other reader its zext.
+bool narrowCarriedRegisters(Function &F, LoopInfo &LI, DemandedBits &DB) {
+  using namespace PatternMatch;
+  auto member = [&](Value *v, Type *T, unsigned M) -> Instruction * {
+    auto *I = dyn_cast<Instruction>(v);
+    if (!I || I->getType() != T)
+      return nullptr;
+    // `and x, 2^M-1` is the zext of x's low M bits, whatever reads it; so is a merge of such values (a loop's exit value).
+    APInt mask = APInt::getLowBitsSet(T->getIntegerBitWidth(), M);
+    auto zextOfM = [&](Value *x) {
+      auto *z = dyn_cast<ZExtInst>(x);
+      auto *k = dyn_cast<ConstantInt>(x);
+      return (z && z->getSrcTy()->getIntegerBitWidth() <= M) || (k && k->getValue().getActiveBits() <= M) ||
+             match(x, m_And(m_Value(), m_SpecificInt(mask)));
+    };
+    auto *Q = dyn_cast<PHINode>(I);
+    if (zextOfM(I) && !isa<ZExtInst>(I) && !isa<ConstantInt>(I))
+      return I;
+    if (Q && all_of(Q->incoming_values(), zextOfM))
+      return I;
+    if (DB.getDemandedBits(I).getActiveBits() > M)
+      return nullptr;
+    switch (I->getOpcode()) {
+    case Instruction::PHI: case Instruction::Add: case Instruction::Sub: case Instruction::Xor:
+    case Instruction::And: case Instruction::Or: case Instruction::Mul: case Instruction::Select:
+      return I;
+    default:
+      return nullptr;
+    }
+  };
+  // One chain per call: DemandedBits describes the IR before it (the caller runs it again after invalidating).
+  for (BasicBlock &BB : F) {
+    Loop *L = LI.getLoopFor(&BB);
+    if (!L || L->getHeader() != &BB)
+      continue;
+    for (PHINode &Ph : BB.phis()) {
+      PHINode *P = &Ph;
+      auto *T = dyn_cast<IntegerType>(P->getType());
+      if (!T)
+        continue;
+      unsigned M = 0;
+      for (Value *v : P->incoming_values())
+        if (auto *z = dyn_cast<ZExtInst>(v); z && z->getSrcTy()->isIntegerTy())
+          M = std::max(M, z->getSrcTy()->getIntegerBitWidth());
+      // A bool widened to a byte is rule 3's view phi (spine Views.cpp), not this rewrite.
+      // The chain is read at no more than M bits (a phi of zexts read wide is a zext moved, not a narrower register).
+      if (M < 2 || M >= T->getBitWidth() || DB.getDemandedBits(P).getActiveBits() > M)
+        continue;
+      SetVector<Instruction *> W;
+      for (SmallVector<Instruction *, 16> work{P}; !work.empty();) {
+        Instruction *I = work.pop_back_val();
+        if (!W.insert(I))
+          continue;
+        for (Value *o : I->operands())
+          if (Instruction *x = member(o, T, M))
+            work.push_back(x);
+        for (User *u : I->users())
+          if (Instruction *x = member(u, T, M))
+            work.push_back(x);
+      }
+      Type *NT = IntegerType::get(F.getContext(), M);
+      DenseMap<Instruction *, Value *> N;
+      SmallSetVector<Instruction *, 8> dead;
+      auto narrow = [&](Value *v, Instruction *at) -> Value * {
+        if (auto *I = dyn_cast<Instruction>(v); I && W.count(I))
+          return N.lookup(I);
+        IRBuilder<> B(at);
+        if (auto *z = dyn_cast<ZExtInst>(v)) {
+          dead.insert(z);
+          return B.CreateZExtOrTrunc(z->getOperand(0), NT);
+        }
+        return B.CreateTrunc(v, NT);
+      };
+      for (Instruction *I : W)
+        if (auto *Q = dyn_cast<PHINode>(I))
+          N[I] = PHINode::Create(NT, Q->getNumIncomingValues(), Q->getName() + ".n", Q->getIterator());
+      // Defs dominate uses: in function order every non-phi operand of a member is made before it.
+      for (Instruction &I : instructions(F)) {
+        if (!W.count(&I) || isa<PHINode>(I))
+          continue;
+        if (auto *S = dyn_cast<SelectInst>(&I)) {
+          N[&I] = IRBuilder<>(S).CreateSelect(S->getCondition(), narrow(S->getTrueValue(), S), narrow(S->getFalseValue(), S));
+          continue;
+        }
+        auto *bo = cast<BinaryOperator>(&I);
+        Value *a = narrow(bo->getOperand(0), bo), *b = narrow(bo->getOperand(1), bo);
+        auto *kb = dyn_cast<ConstantInt>(b);
+        if (bo->getOpcode() == Instruction::And && kb && kb->isMinusOne())
+          N[&I] = a;   // the mask 2^M-1: the register itself
+        else
+          N[&I] = IRBuilder<>(bo).CreateBinOp(bo->getOpcode(), a, b, bo->getName() + ".n");
+      }
+      for (Instruction *I : W)
+        if (auto *Q = dyn_cast<PHINode>(I))
+          for (unsigned i = 0; i < Q->getNumIncomingValues(); ++i)
+            cast<PHINode>(N[I])->addIncoming(narrow(Q->getIncomingValue(i), Q->getIncomingBlock(i)->getTerminator()),
+                                             Q->getIncomingBlock(i));
+      for (Instruction *I : W)
+        for (Use &U : make_early_inc_range(I->uses())) {
+          auto *u = cast<Instruction>(U.getUser());
+          if (W.count(u))
+            continue;
+          if (auto *t = dyn_cast<TruncInst>(u); t && t->getType()->getIntegerBitWidth() <= M) {
+            t->replaceAllUsesWith(IRBuilder<>(t).CreateZExtOrTrunc(N[I], t->getType()));
+            dead.insert(t);
+            continue;
+          }
+          // An unsigned or equality compare with a literal of M bits compares the narrow value.
+          if (auto *c = dyn_cast<ICmpInst>(u); c && !c->isSigned()) {
+            auto *k = dyn_cast<ConstantInt>(c->getOperand(1 - U.getOperandNo()));
+            if (k && k->getValue().getActiveBits() <= M) {
+              IRBuilder<> B(c);
+              Value *n = N[I], *kn = ConstantInt::get(NT, k->getValue().trunc(M));
+              c->replaceAllUsesWith(B.CreateICmp(c->getPredicate(), U.getOperandNo() ? kn : n, U.getOperandNo() ? n : kn));
+              dead.insert(c);
+              continue;
+            }
+          }
+          auto *Q = dyn_cast<PHINode>(u);
+          U.set(IRBuilder<>(Q ? Q->getIncomingBlock(U)->getTerminator() : u).CreateZExt(N[I], T));
+        }
+      for (Instruction *I : W)
+        I->replaceAllUsesWith(PoisonValue::get(T));
+      for (Instruction *I : W)
+        I->eraseFromParent();
+      for (Instruction *x : dead)
+        if (x->use_empty())
+          x->eraseFromParent();
+      return true;
+    }
+  }
+  return false;
+}
+
 // cq-zd8jo, cq-p45s (CR rule 26: an SSA aggregate is one rail per scalar field; extractvalue/insertvalue and their vector
 // forms are representation changes): in a tainted function an aggregate or vector phi becomes one phi per field, each
 // incoming extracted at the end of its block, and the value rebuilt after the phis. The loop constructions then carry
@@ -1680,6 +1819,17 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
       trace("select of an update: changed @" + F->getName());
       CFGChanged = true;   // new instructions: the preliminary taint has no answer for them
       FAM.invalidate(*F, PreservedAnalyses::none());
+    }
+    for (Function *F : Tainted) {
+      bool narrowed = false;
+      while (narrowCarriedRegisters(*F, FAM.getResult<LoopAnalysis>(*F), FAM.getResult<DemandedBitsAnalysis>(*F))) {
+        narrowed = true;
+        FAM.invalidate(*F, PreservedAnalyses::none());
+      }
+      if (!narrowed)
+        continue;
+      trace("narrow carried registers: changed @" + F->getName());
+      CFGChanged = true;   // new instructions: the preliminary taint has no answer for them
     }
     for (Function *F : Tainted) {
       if (!dropDeadSwitchDefaults(*F))

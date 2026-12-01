@@ -228,6 +228,10 @@ PRED_CLEANUP = {"pc_line": _PC_MEM, "pc_arm": _PC_MEM + [("overtaken", "i1")] * 
 R6INPLACE_PROBE = PROBES / "r6_inplace.O1.ll"
 R6INPLACE = {"ip_one": [r"@cqrt_add_i8\("], "ip_chain": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\("],
              "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("]}
+# cq-1arj3 (CR rules 3, 6, 14): a register carried at a wider type (zext on entry, trunc or mask around its updates) is
+# updated in place at its own width: the core gate at i16, no add/sub/zext/trunc template of it.
+NARROW_PROBE = PROBES / "narrow_carried.O1.ll"
+NARROW = {"nc_sub": [r"@cqrt_sub_i16\("], "nc_mask": [r"@cqrt_add_i16\("]}
 ENTRIES = ["p_acc", "p_brk", "p_nest", "p_mod", "p_nb", "p_horner", "p_arm", "p_phase", "p_cjoin", "p_tphase", "p_bwb", "p_g2"]
 ENTRY_LIMIT = 180   # cq-1dx6: an entry with no verdict by then is a reported failure, not a silent hang
 JOBS = min(int(os.environ.get("CQCHECK_JOBS", "2")), 4)
@@ -263,6 +267,10 @@ def check_probe(a, probe: Path, entries, out: Path) -> int:
             nbr = len(re.findall(r"^  br i1 ", b, re.M))
             if nbr < KNEST_CBR_BR[e] or re.search(r"@cqrt_alloc_i1\(i1 %", b):
                 why.append(f"{nbr} conditional br or a seed of a classical i1: the classical branch is seeded (rule 8)")
+        if probe == NARROW_PROBE:
+            why += [f"no {g}" for g in NARROW[e] if not re.search(g, b)]
+            if re.search(r"@cq_template_(add|sub|zext|trunc)_i(16|32)", b):
+                why.append("a template of the register: not updated in place at its own width")
         if probe == R6INPLACE_PROBE:
             why += [f"no {g}" for g in R6INPLACE[e] if not re.search(g, b)]
             if re.search(r"@cq_template_(add|sub)_i8\(", b):
@@ -329,13 +337,13 @@ def main() -> int:
     ap.add_argument("--plugin", required=True)
     ap.add_argument("--opt", required=True)
     ap.add_argument("--entry", action="append", help="check only these entries of loops.O1.ll")
-    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead"],
+    ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead", "narrow"],
                     help="run only these probe groups (default: all)")
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "loops-classical" / "out"
     out.mkdir(parents=True, exist_ok=True)
     failures = 0
-    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead"]))
+    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead", "narrow"]))
     groups = []
     if "loops" in want:
         groups.append((PROBE, a.entry or ENTRIES))
@@ -382,6 +390,7 @@ def main() -> int:
                                  ("c3_tail", C3_TAIL_PROBE, C3_TAIL),
                                  ("switch_dead", SWITCH_DEAD_PROBE, SWITCH_DEAD),
                                  ("r6inplace", R6INPLACE_PROBE, list(R6INPLACE)),
+                                 ("narrow", NARROW_PROBE, list(NARROW)),
                                  ("cleanup", CLEANUP_PROBE, list(CLEANUP)),
                                  ("cleanup", PRED_CLEANUP_PROBE, list(PRED_CLEANUP))):
         if g in want:
