@@ -2372,27 +2372,36 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
       return false;
     // The image reaches the end (orchestrator proposal 2026-11-27, owner to confirm): it is read after the end, or it is
     // the old value of a later such update (or a merge of the register) in the region whose image reaches the end.
-    std::function<bool(const Value *, unsigned)> reachesEnd = [&](const Value *V, unsigned depth) {
-      if (depth > 64)
-        return true;
+    // A loop header in the region entered with V, its other incomings over its back edges, carries the register: the
+    // loop updates it in place (rule 17 Registers, cq-xdp8z; Classical.cpp planRegionRegisters follows it alike).
+    DominatorTree &DT = sh.dt(*I.getFunction());
+    auto carries = [&](const PHINode *P, const Value *V) {
+      for (unsigned k = 0; k < P->getNumIncomingValues(); ++k)
+        if (P->getIncomingValue(k) != V && !DT.dominates(P->getParent(), P->getIncomingBlock(k)))
+          return false;
+      return true;
+    };
+    SmallPtrSet<const Value *, 16> seenEnd;
+    std::function<bool(const Value *)> reachesEnd = [&](const Value *V) {
+      if (!seenEnd.insert(V).second)
+        return false;
       return any_of(V->users(), [&](const User *u) {
         auto *U = dyn_cast<Instruction>(u);
         if (!U || U->getFunction() != I.getFunction())
           return false;
         if (!after.count(U))
           return true;   // a reader after the end
-        if (auto *P = dyn_cast<PHINode>(U); P && all_of(P->incoming_values(), chainValue))
-          return reachesEnd(P, depth + 1);
-        return laterUpdate(sh, ctx.unc(), U, V, h) && reachesEnd(U, depth + 1);
+        if (auto *P = dyn_cast<PHINode>(U); P && (all_of(P->incoming_values(), chainValue) || carries(P, V)))
+          return reachesEnd(P);
+        return laterUpdate(sh, ctx.unc(), U, V, h) && reachesEnd(U);
       });
     };
-    if (!reachesEnd(&I, 0))
+    if (!reachesEnd(&I))
       return false;   // an image that dies in the region: a value made in it
     // Rule 17's tail split (a begin in a quantum arm, its end after the join): the image merged after the end with the
     // copy of the tail lowered outside the bracket, which is no gate on the register here. A later loop's carried value
     // starting from the image (its other incomings over its back edges) is no such merge but a reader after the end
     // (cq-osn64).
-    DominatorTree &DT = sh.dt(*I.getFunction());
     if (any_of(I.users(), [&](const User *u) {
           auto *P = dyn_cast<PHINode>(u);
           if (!P || after.count(P))
