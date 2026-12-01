@@ -1622,10 +1622,21 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
   F.copied = false;
   IRBuilder<> &B = ctx.B();
   SmallVector<Value *, 4> rails;
+  // The zext of the last step read outside the chain: the last step's value is bound and the zext is made from it where
+  // read (LoweringContext::operand's narrowSkipped zext), as bindReaders binds it on the path without changes.
+  const unsigned last = F.steps.size() - 1;
+  bool zextRead = F.zext && int(last) > F.normalUpTo && any_of(F.zext->users(), [&](const User *x) {
+                    return x != F.S && !P.chainMembers.count(dyn_cast<Instruction>(x));
+                  });
+  if (zextRead)
+    spine::shared(ctx).narrowSkipped.insert(F.zext);
+  auto bound = [&](unsigned e) {
+    return int(e) > F.normalUpTo && (hasReader(F, F.steps[e].def, P) || (e == last && zextRead));
+  };
   if (!F.d) {
     stepsOnCopy(ctx, F, F.copy, /*phiCopy=*/false, rails);
     for (unsigned e : F.ends)
-      if (int(e) > F.normalUpTo && hasReader(F, F.steps[e].def, P))
+      if (bound(e))
         spine::bindOperand(ctx, F.steps[e].def, Operand{rails[e], true});
     return;
   }
@@ -1642,15 +1653,21 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
   for (const Value *v : {F.y, static_cast<const Value *>(F.L)}) {
     if (!v || isa<Constant>(v) || !ctx.bound(v))
       continue;
-    if (!all_of(v->users(), [&](const User *u) {
-          auto *I = dyn_cast<Instruction>(u);
-          if (!I)
-            return false;
-          if (I == F.S || I == F.trunc || I == F.zext ||
-              any_of(F.steps, [&](const Step &st) { return st.def == I || is_contained(st.arms, I); }))
-            return true;
-          return !reachesReader(F.S, I, v);
-        }))
+    // Every reader, and every value computed from it (its rail reads the copy: un-copying it uncomputes them first),
+    // runs before the store.
+    SmallPtrSet<const Value *, 16> seen;
+    std::function<bool(const Value *)> before = [&](const Value *x) {
+      return all_of(x->users(), [&](const User *u) {
+        auto *I = dyn_cast<Instruction>(u);
+        if (!I)
+          return false;
+        if (I == F.S || I == F.trunc || I == F.zext ||
+            any_of(F.steps, [&](const Step &st) { return st.def == I || is_contained(st.arms, I); }))
+          return true;
+        return !reachesReader(F.S, I, v) && (!seen.insert(I).second || before(I));
+      });
+    };
+    if (!before(v))
       continue;
     Operand o = ctx.operand(v);
     auto *lc = o.handle ? dyn_cast<CallInst>(o.v) : nullptr;
@@ -1671,7 +1688,7 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
   for (unsigned e : F.ends) {
     emitSteps(ctx, F, from, e + 1, addr, fc);
     from = e + 1;
-    if (int(e) > F.normalUpTo && hasReader(F, F.steps[e].def, P))
+    if (bound(e))
       loaded.push_back({e, emitLoad(ctx, F.U, addr)});
   }
   BasicBlock *formEnd = B.GetInsertBlock();
