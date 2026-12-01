@@ -108,9 +108,20 @@ returns every record to |0⟩. The rules you must respect:
 
 - **Every run of a tape makes the same stores**: the same number of stores of the same widths in the
   same order, forward and inverted. A run that differs aborts the program.
-- **The controls of a region come from state the region leaves alone.** A store under `if (c)` is
-  undone only when `c` is the same when the undo runs; compute `c` from values the region does not
-  write.
+- **The undo is the adjoint of the circuit the forward run built.** A condition or an address computed
+  inside the region may come from cells the region then overwrites (`if (g > 3) g = 0;`, or `do_move`
+  reading through `st` and then setting `st = &newSt`): the region keeps its own copy of what it read
+  on the tape, and the undo works from that copy.
+- **A condition computed outside the region must be the same at the undo.** In
+  `if (c) { cq_tape_begin(1); ... }` compute `c` from state that neither the region nor the code
+  between do and undo changes. Where `c` is off, the region does nothing in either direction, whatever
+  its pointers hold by then.
+- **Between do and undo, leave the cells the region read as it left them** on the branches where its
+  condition is on. The undo reaches memory through a pointer within the objects the forward run's
+  pointer could point into; a pointer cell changed in between makes the undo a different operator, and
+  no check reports it.
+- **Do before undo.** An inverted run that reaches memory through a pointer aborts the program when no
+  forward run on that tape came first.
 - **`R` then `cq_invert(R)` cleans on the branches where both ran under the same control.** A branch on
   which only one of them ran keeps that run's records.
 - **Outside a tape region nothing changes**: a store there is kept as always.
