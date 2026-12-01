@@ -2299,7 +2299,7 @@ def compare(ours: Sequence[RunResult], other: Sequence[RunResult], against: str,
     reads a deferred host call's result rail). An excluded sample is still judged on what reads the lowered run alone
     (_lowered_only; owner ruling 2026-11-12 "verdict for excluded inputs"): when every sample is excluded and none shows
     such a violation the reasons are empty and stats["compared"] is 0, which the caller reports as PASS (STRUCTURE
-    ONLY), never as a PASS (the guard of the owner rulings 2026-11-11 Q1 and 2026-11-12 item 4 lives there now).
+    ONLY), never as a PASS (the guard of the owner rulings 2026-11-11 Q1 and 2026-11-12 item 4 lives there).
 
     `registers` (optional, against "c"; drivers.theta_registers of the C program's .O1.ll, beads
     cq-ia96, cq-yzuc): the register web and seed sources of each cq_theta site, which tell CR rule

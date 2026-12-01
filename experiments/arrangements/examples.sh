@@ -1,5 +1,5 @@
 #!/bin/zsh
-# usage: ex2.sh <plugin> <outdir> : every spec example fed straight in
+# usage: examples.sh <plugin> <outdir> : every spec example fed straight in
 W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
 export OPT=/usr/local/opt/llvm@19/bin/opt PLUG=$1 OUT=$2
 mkdir -p $2

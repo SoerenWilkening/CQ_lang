@@ -11,8 +11,6 @@ add_test(NAME loops-cutoff-rule6
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_rule6.py
           --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT}
   WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-# A-loops (wave 2a round 7): CR rule 14 multi-exit loops, dead-end exits, walked pointers, a clone's _b bound.
-# cq-r7-91: CR rules 14, 20, 21 trip objects (a malloc in a K-loop read after it through the last trip's pointer).
 # cq-zge7: a clone's _b bound below SCEV's constant maximum (an unsigned i32 trip count) still bounds the cutoff.
 add_test(NAME loops-cutoff-b-bound
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_b_bound.py
@@ -397,8 +395,8 @@ add_test(NAME loops-cutoff-nstop
 # nr-S25 (cq-9kcq after S14; CR rule 14 case 2): differential families of small quantum-exit K-loops crossing exit tests (f1),
 # carried-state updates (f2), readers after the loop (f3), placements (f4), trip effects (f5), K edges (f6), exit arms,
 # nesting and widths (f7), calls and flags (f8), measured arms, received K and latches (f9), floating point and fenv (fb),
-# each entry §6-checked against its C program; all passed with the K-static-copies lowering (4afda23b) as well.
-# diff_fc (cq_invert regions, cq-037u2) and diff_fa (abort behind a measured outcome, cq-njnmt) fail until their beads are fixed.
+# each entry §6-checked against its C program; diff_fc (cq_invert regions, cq-037u2) and diff_fa (abort behind a measured
+# outcome, cq-njnmt).
 add_test(NAME loops-cutoff-diff-f1
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
           --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT}

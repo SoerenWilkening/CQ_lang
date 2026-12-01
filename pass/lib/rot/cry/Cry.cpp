@@ -131,13 +131,6 @@ FnState &state(LoweringContext &ctx, const Function &origF) {
   return *p;
 }
 
-std::string describe(const Value *v) {
-  std::string s;
-  raw_string_ostream os(s);
-  v->printAsOperand(os, false);
-  return os.str();
-}
-
 // A cq_theta under a quantum predicate: a prep this module lowers, with a classical angle or with rule
 // 15's angle rail (cq-oa67).
 bool isPrep(LoweringContext &ctx, const Value *v) {

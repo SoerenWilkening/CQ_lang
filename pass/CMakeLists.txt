@@ -1,4 +1,4 @@
-# The pass (scaffold). Every module's sources are globbed: adding a .cpp inside a module directory
+# The pass. Every module's sources are globbed: adding a .cpp inside a module directory
 # (pass/lib/<module>/) never touches this file.
 file(GLOB_RECURSE CQ_MODULE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lib/*.cpp")
 list(REMOVE_ITEM CQ_MODULE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/lib/Plugin.cpp")

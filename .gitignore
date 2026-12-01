@@ -1,3 +1,19 @@
+# Build trees (cmake -S . -B build, and variants such as build-fast/; CLion's default)
+build/
+build-*/
+cmake-build-debug/
+
+# Outputs of experiment and example scripts
+out/
+examples/trace/
+
+# Python and clangd caches
+__pycache__/
+.cache/
+
+# Editors and macOS
+.idea/
+.DS_Store
 
 # Beads / Dolt files (added by bd init)
 .dolt/
@@ -5,11 +21,3 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
-.idea/
-build/
-__pycache__/
-.cache/
-build-*/
-.DS_Store
-examples/trace/
-cmake-build-debug/

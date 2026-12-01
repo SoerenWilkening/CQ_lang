@@ -28,7 +28,6 @@ import argparse
 import itertools
 import json
 import re
-import sys
 from pathlib import Path
 
 SF = Path(__file__).resolve().parent.parent
@@ -550,10 +549,6 @@ def lit_ctype(k):
     if k[0] == "fp":
         return FP[k[1]][0]
     return int_ctype(k[1], True) if k[1] != 1 else "bool"
-
-
-def zero_of(k):
-    return "0"
 
 
 def shim_for(sym, rootinfo):

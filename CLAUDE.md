@@ -1,6 +1,6 @@
 # CQ_lang: operating manual
 
-This compiler was built under the name CQ_lang2. That name in `DECISIONS.md`, bead text and reports means this
+This compiler was built under the name CQ_lang2. That name in `docs/archive/DECISIONS.md`, bead text and reports means this
 repository. The compiler it replaced is on branch `archive/v1` (tag `cq-lang-v1-final`).
 
 Read [`NORTHSTAR.md`](NORTHSTAR.md) first. It holds the goals and principles and wins over this file.
@@ -158,5 +158,5 @@ run their own probes, never the implementer's tests. A finding becomes a bead.
 
 `NORTHSTAR.md` (goals and principles, nothing dated), this file, `SPEC_ISSUES.md`. For users:
 `README.md`, `docs/MANUAL.md`, `llms.txt` (the manual on one page for AI assistants; change it with
-the manual) and `docs/EXPERIMENTS.md` (dated measurements). `DECISIONS.md` is history and is not
+the manual) and `docs/EXPERIMENTS.md` (dated measurements). `docs/archive/DECISIONS.md` is history and is not
 extended. No other documents until something needs one.

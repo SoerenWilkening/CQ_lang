@@ -18,7 +18,10 @@ Time spent in the lowering, on one x86-64 Mac:
 [`experiments/`](../experiments/) lowers existing libraries unchanged (C, and one in C++), as lowered libraries (`cqcc --cq-lib`)
 that link against the precompiled C standard library and SoftFloat. Nothing in a project is rewritten
 and the standard library is not recompiled per project. Sources, builds and lowered archives are not
-in the repository; each project's `build_lib.sh` fetches and builds them.
+in the repository; each project directory's scripts (`build_lib.sh` where there is one, otherwise
+`run.sh`, `sweep.sh` or `count.sh`) build them from a checkout under its `src/`. The scripts of ABC,
+Game of Life, Stockfish, TinyCC and TinyEMU fetch it; for GSL, SQLite, GLPK and GMP it is placed there
+by hand.
 
 Every function is also lowered on its own, under every arrangement of classical and quantum arguments
 a library exports and with its callees as calls (`experiments/per_function.sh`), so one failure does

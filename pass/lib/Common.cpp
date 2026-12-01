@@ -1,4 +1,4 @@
-// cq::unimplemented and cq::internalError (scaffold). The type helpers of Common.h are the abi
+// cq::unimplemented and cq::internalError. The type helpers of Common.h are the abi
 // module's (pass/lib/abi/).
 #include "cq/Common.h"
 

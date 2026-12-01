@@ -1,6 +1,6 @@
 #!/bin/zsh
-# The consequence tests (i)-(iii): native reference, then each program with this worktree's plugin (new) and, for
-# qcount, the reference plugin of HEAD (ref, all-ones clones) on the replay and count backends.
+# Native reference, then each program with the plugin in build/ (new) on the replay backend; qcount also on the count
+# backend, with build/ and with build-m7/ (ref, all-ones clones).
 T=${0:A:h}
 W=/Users/sorenwilkening/Desktop/Projects/CQ_lang
 CL=/usr/local/opt/llvm@19/bin/clang

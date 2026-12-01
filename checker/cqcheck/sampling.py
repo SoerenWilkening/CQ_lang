@@ -64,8 +64,8 @@ Every observation is a function of the input only (cq-ir5z; orchestrator decisio
 determinism, owner may override). An access outside its object (a mem site, or a memory
 intrinsic's destination range) is caught by its probe before it happens and ends the sample right
 there as `oob`, with the loop-header count at that point: the store never lands, so nothing after it
-depends on what memory lies past the object (55 used to write a[i] up its stack until an unmapped
-page, and some stores overwrote the probe's own state). Nontermination is only the step budget: a
+depends on what memory lies past the object (without it 55 writes a[i] up its stack until an unmapped
+page, and some stores overwrite the probe's own state). Nontermination is only the step budget: a
 sample ends as `timeout` after hdr_cap() loop-header executions (the cost budget, cq-g8md). No
 wall-clock limit decides a sample:
 HANG_CPU_S of CPU time in one sample (a loop the budget does not count, inside an uninstrumented

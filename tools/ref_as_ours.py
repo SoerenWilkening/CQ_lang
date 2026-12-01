@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A tree of symlinks to the CQ_spec references, usable as `cqcheck run --ours`: compares each reference
-against its C program in our evaluator (plan §4; CQ_spec's README names this as the semantic check of
+against its C program in our evaluator (CQ_spec's README names this as the semantic check of
 its bus examples). The file REFERENCE at the root makes `cqcheck run` verify them in reference mode.
 
     tools/ref_as_ours.py [DEST]     DEST default build/ref_as_ours; prints DEST

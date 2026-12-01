@@ -9,7 +9,7 @@ Without --write it checks that CQ_spec's HEAD is the pinned commit and every loc
 recorded; any difference exits 1.
 --write re-pins to the current state; do that only on a deliberate spec bump.
 CQ_spec is read-only: this script never writes there."""
-import hashlib, pathlib, subprocess, sys
+import hashlib, pathlib, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOCK = ROOT / 'spec.lock'

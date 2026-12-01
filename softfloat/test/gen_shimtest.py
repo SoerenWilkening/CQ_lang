@@ -129,7 +129,7 @@ static u256 intin(int n) {
         rw = 32 if m["exc"] else (BITS[m["out"][1]] if m["out"][0] == "fp" else m["out"][1])
         f = [f"static void t_{len(tests)}(void) {{", f"    cur = \"{sym}\";"]
         f.append(f"    for (int s = 0; s < {samples}; s++) {{")
-        decl_args, shim_args, frees, root_args = [], [], [], []
+        shim_args, frees, root_args = [], [], []
         for i, (k, l) in enumerate(zip(ins, letters)):
             if k[0] == "fp":
                 w = k[1]

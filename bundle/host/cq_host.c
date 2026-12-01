@@ -196,7 +196,6 @@ static row_t *rows;
 static size_t nrows, caprows;
 
 void __cq_clone_register(const void *fn, const char *sig, void *clone, void *ctl, void *unc, void *ctl_unc) {
-  void *k[4] = {clone, ctl, unc, ctl_unc};
   for (size_t i = 0; i < nrows; ++i)
     if (rows[i].fn == fn) {
       /* Two names of one host function register a row each: macOS libm's ldexp is scalbn. Both rows lower that one

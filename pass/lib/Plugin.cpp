@@ -1,4 +1,4 @@
-// The cq-lower and cq-verify passes (scaffold, cq-arch "Pass pipeline").
+// The cq-lower and cq-verify passes (cq-arch "Pass pipeline").
 //
 //   opt -load-pass-plugin=build/pass/libCQLower.so -passes=cq-lower
 //       [-cq-k=<fn>=<k>,...] [-cq-k-default=<k>] [-cq-k2=<fn>=<k>,...] [-cq-k2-default=<k>] [-cq-roots=<file>]
@@ -1269,8 +1269,8 @@ bool rewriteLoadRelative(Function &F) {
   return !work.empty();
 }
 
-// CR rule 6 in-place update, a select of an update (owner ruling pending, 2026-11-26; cq-6wef6): outside a loop,
-// `s = select c, (y op o), y` (either arm order, op a plain add or xor whose only user is s, o not y) is
+// CR rule 6 in-place update, a select of an update (owner 2026-11-26, cq-6wef6): outside a loop,
+// `s = select c, (y op o), y` (either arm order, op a plain add, xor or sub whose only user is s, o not y) is
 // `s = y op (select c, o, 0)`, the same value, so `if (c) y += o;` lowers as `y += c ? o : 0;` does. Rolled-loop
 // accumulators keep their merge (rule 14).
 bool selectOfUpdate(Function &F, LoopInfo &LI) {

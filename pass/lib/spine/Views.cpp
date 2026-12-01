@@ -64,13 +64,6 @@ namespace cq::spine {
 
 namespace {
 
-std::string describe(const Value *v) {
-  std::string s;
-  raw_string_ostream os(s);
-  v->printAsOperand(os, false);
-  return os.str();
-}
-
 unsigned widthOf(const Value *v) {
   auto *t = dyn_cast<IntegerType>(v->getType());
   return t ? t->getBitWidth() : 0;

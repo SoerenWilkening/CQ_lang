@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time build of everything the experiments link, into lib/. Nothing here is rebuilt per experiment.
-#   lib/libqc.a        the ISO C library (musl b1efda5), lowered once (README "Lowered libraries")
+#   lib/libqc.a        the ISO C library (musl b1efda5), lowered once (docs/MANUAL.md "Lowered libraries")
 #   lib/libc.roots     its root list, given to every cqcc run
 #   lib/backend/       opcode_quantum_operations with its counting gate backend
 # SoftFloat is softfloat/build/libqsoftfloat*.a, which cqcc links by itself.

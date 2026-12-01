@@ -591,7 +591,7 @@ namespace {
 
 // ------------------------------------------------------------------ deferred output calls (rule 16, 2026-11-12)
 
-// The C library output calls whose result the circuit computes (owner ruling 2026-11-12, DECISIONS.md): an output
+// The C library output calls whose result the circuit computes (owner ruling 2026-11-12, docs/archive/DECISIONS.md): an output
 // call is a pure part (formatting, counting, encoding) plus a write; only the write is a tape effect. The result is
 // the value musl b1efda5's body returns when every write succeeds, computed by ordinary lowered code: a format's
 // count is the bundle's result entry (bundle/recipe.json "entries", bundle/src/cq_count.c) lifted (rule 18), the

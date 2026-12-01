@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
   return (int)cq_measure((long)strlen(S + (k & 7)));
 }
 EOF
-# Pre-existing (build-m7 alike): the string group keys a row by the platform's wcswcs, which macOS's libc lacks.
+# The string group keys a row by the platform's wcswcs, which macOS's libc lacks.
 printf '#include <wchar.h>\nwchar_t *wcswcs(const wchar_t *h, const wchar_t *n) { return wcsstr(h, n); }\n' > $O/wcswcs.c
 /usr/local/opt/llvm@19/bin/clang -O1 -c $O/wcswcs.c -o $O/wcswcs.o
 for p in slen_c slen_q; do

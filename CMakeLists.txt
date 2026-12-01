@@ -1,4 +1,4 @@
-# CQ_lang build (scaffold). Toolchain: brew llvm@19 (19.1.7), never Apple clang.
+# CQ_lang build. Toolchain: brew llvm@19 (19.1.7), never Apple clang.
 #   cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
 cmake_minimum_required(VERSION 3.20)
 

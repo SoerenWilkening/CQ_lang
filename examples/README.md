@@ -44,7 +44,9 @@ With `cqcc` (from the repository root; the plugin defaults to `build/pass/libCQL
     driver/cqcc -S examples/grover/grover.c -o grover.lowered.ll --save-temps grover.tmp
     driver/cqcc -S -cq-k-default=4 examples/dicke/dicke.c -o dicke.lowered.ll --save-temps dicke.tmp
 
-`--save-temps` keeps `linked.ll` (the `-O1` module the pass reads). By hand:
+`--save-temps` keeps `linked.ll` (the `-O1` module the pass reads). Each directory also holds the
+`-O1` IR (`grover.O1.ll`, `dicke.O1.ll`) and the lowered IR (`*.lowered.ll`, K = 4) as committed
+with pass f978bf3; a newer pass may lower them differently. By hand:
 
     LLVM=/usr/local/opt/llvm@19/bin
     $LLVM/clang -O1 -S -emit-llvm -target x86_64-apple-macosx -include spec/CQ.h \
