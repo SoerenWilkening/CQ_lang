@@ -72,6 +72,11 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # cq-ng1no: SSA registers a rolled loop in the region updates in place (REGION_IN_PLACE below). ilr_view's §6 run
            # is owed to the forward prep after the end (outside a region: rule 10 through a view in a rolled loop, CR §8)
            "invert_loop_regs.O1.ll": ["ilr_i1"],
+           # cq-ghz2x n5 (rule 5 Same cell with Distinct cells): icp_same, two fields of one base carried as header phis, each
+           # a cell chain (CELL_CHAINS below); icp_two (two base pointers) as written. Owed to the C oracle's region inverse
+           # (the state simulator gives the identity on every basis input): icp_same (cq-3wln1), icp_over (overlapping
+           # ranges, as written: an oracle-side violation)
+           "invert_cell_pair.O1.ll": ["icp_two"],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
            "invert_chain.O1.ll": ["inv_chain"],   # cq-avqv3: a table twin undoes a rule 6 chain readers first
            "dup_begin.O1.ll": ["p_dup"],
@@ -93,6 +98,9 @@ NO_DEFERRED_UNCOPY = {"invert_loop_cells.O1.ll": re.compile(r"@__cq_q_(?:hfg|heg
 # place every trip: between cqrt_invert_begin and cqrt_invert_end nothing but the come-from index is pushed, nothing is
 # allocated (no fresh carried rail, no copy-out kept past the end), and pick's bool xor is the gate copy_i1.
 REGION_IN_PLACE = {"invert_loop_regs.O1.ll": ["ilr_i1", "ilr_view"]}
+# cq-ghz2x n5 (CR rule 5 Same cell, Distinct cells): in these functions both fields are cell chains updated in place every
+# trip: no bus store (a kept store per trip) and nothing but the come-from index pushed (no carried rail).
+CELL_CHAINS = {"invert_cell_pair.O1.ll": ["same"]}
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(|call void asm")
 ERRORS = {}
 MARKER = re.compile(r"call void @(?:__cq|cqrt)_invert_(begin|end)\(")
@@ -181,6 +189,12 @@ def main() -> int:
             failures += bool(bad) or not fns
             print(f"{'ok' if fns and not bad else 'FAIL':4} {name}: no load copy un-copied by a reverse loop" +
                   ("" if fns else " (no function matched)") + "".join(f"\n     {f}" for f in bad))
+        for f in CELL_CHAINS.get(name, []):
+            b = body(text, f)
+            why = [w for w, bad in (("no lowered body", not b), ("a bus store", "@cqrt_qram_store_" in b),
+                                    ("a rail pushed per trip", re.search(r"@cqrt_push\(i32 %(?!from)", b))) if bad]
+            failures += bool(why)
+            print(f"{'ok' if not why else 'FAIL':4} {f}: both fields cell chains" + "".join("\n     " + x for x in why))
         for e in REGION_IN_PLACE.get(name, []):
             if a.entry and e not in a.entry:
                 continue
