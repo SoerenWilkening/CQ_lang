@@ -948,10 +948,17 @@ it.
   cells) instead of a fresh slot, and is then a gate like any other: inside a `cqrt_invert` region
   it is no flush point, it is recorded and replayed reversed as `cells ^= v; slot ↔ cells` on the
   same slot (`_controlled`: under the control as it is at the replay). With no region open, a store
-  is as §1.10 and §1.13 say.
+  is as §1.10 and §1.13 say. A bus access through an address rail called while a region is open has
+  a position on the tape too (its number among the region's such accesses, counted at the call).
+  Run forward, it saves the address note it is bounded with (§1.10 *Objects*) at that position; run
+  inverted (§1.13), it is bounded with the note the last forward run saved there, not the rail's
+  own: the inverse of a region is the adjoint of the circuit its forward run built, and the rail
+  holds the same values there under the same control, however it was rebuilt. Under an off control
+  the access is the identity whatever the rail holds.
 - **Abort.** A run that takes a rail of another width than the tape's first run took at that
   position, or reaches `end` with the cursor not at the tape's length (a later run), or calls
-  `cqrt_keep_<W>` or `end` with no region open, aborts the process with a message.
+  `cqrt_keep_<W>` or `end` with no region open, or runs inverted an access through an address rail
+  at a position where no forward run on the tape saved a note, aborts the process with a message.
 - **Rails.** A tape rail is never passed to `cqrt_free`. It may be an operand of any gate.
 - **Impl.** Bookkeeping (c): no gate of its own. Allocation happens at the call, also inside a
   `cqrt_invert` region (§1.13: allocations are not gates).
