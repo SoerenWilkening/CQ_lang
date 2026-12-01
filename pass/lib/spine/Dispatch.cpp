@@ -334,6 +334,8 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
       bindOperand(ctx, I, Operand{ctx.emitTemplate(spec, {Operand{R, true}}, nullptr), true});
       continue;
     }
+    if (bus::reloadChainValue(ctx, *I))   // the in-place form claims I: its value is its cell's
+      continue;
     lowerInstruction(ctx, *I);
     ruleSixAfter(ctx, *I);   // cq-hbydr: the recomputation is uncomputed as anywhere else (rule 6 included)
   }
