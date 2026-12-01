@@ -226,7 +226,8 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
   SmallPtrSet<const Value *, 4> keepRails;
   auto wideView = [&](const Instruction *I) -> Value * {
     auto it = sh.views.find(I);
-    return isa<PHINode>(I) && it != sh.views.end() && !it->second.cell ? it->second.rail : nullptr;
+    // cq-ng1no: also a register's next value that is a zext view of its rail (a bool xor in a rolled loop).
+    return (isa<PHINode>(I) || isa<ZExtInst>(I)) && it != sh.views.end() && !it->second.cell ? it->second.rail : nullptr;
   };
   std::function<void(const Value *)> operandsOf = [&](const Value *V) {
     auto *I = dyn_cast<Instruction>(V);
@@ -396,6 +397,23 @@ void lowerCall(LoweringContext &ctx, CallBase &CB) {
     if (shared(ctx).tripFlag)
       return lowerTripPhase(ctx, *CI);                                   // rules 12, 14 (cq-99f7)
     return lowerPhase(ctx, *CI);                                         // rule 12
+  case Class::TapeBegin:
+  case Class::TapeEnd: {
+    // cq-4xyix (CR rule 5 Tape region, §1.3, BACKEND_ABI §1.16): keep_begin(id) / keep_end() at the marker's position,
+    // events of the host execution like rule 17's markers (CQ.h's fences beside them are consumed: isMarkerFence). What
+    // lies inside is decided statically (tapeAt): the code between the markers and every `_keep` clone.
+    SmallVector<Value *, 1> args;
+    if (c == Class::TapeBegin) {
+      Operand id = ctx.operand(CB.getArgOperand(0));
+      if (id.handle)
+        noteUnbuilt("eff-keep: a quantum tape id (CQ.h: a classical int)", &CB);
+      args.push_back(id.v);
+    }
+    ctx.B().CreateCall(abi::declare(ctx.M, abi::CoreSpec{c == Class::TapeBegin ? abi::Core::KeepBegin
+                                                                               : abi::Core::KeepEnd}),
+                       args);
+    return;
+  }
   case Class::InvertBegin:
   case Class::InvertEnd:
   {
@@ -648,14 +666,15 @@ void dispatchOne(LoweringContext &ctx, Instruction &I);
 // CR rule 17, BACKEND_ABI §1.13: the first instruction the lowering emitted from after `prev` in `bb` (its start when
 // nullptr) to the builder's point, when that code holds a flush point (a measurement, a bus store, an effect entry); else
 // nullptr. The lowering may have moved on to another block: then the rest of `bb` and that block up to the point.
-Instruction *flushPointAt(BasicBlock *bb, Instruction *prev, BasicBlock *nowBB, BasicBlock::iterator now) {
+// cq-4xyix (CR rule 17 Memory): inside a tape region (tape) a bus store is no flush point but a recorded gate.
+Instruction *flushPointAt(BasicBlock *bb, Instruction *prev, BasicBlock *nowBB, BasicBlock::iterator now, bool tape) {
   Instruction *first = prev ? prev->getNextNode() : bb->empty() ? nullptr : &bb->front();
-  auto flush = [](Instruction &X) {
+  auto flush = [tape](Instruction &X) {
     auto *c = dyn_cast<CallInst>(&X);
     std::optional<abi::CoreSpec> cs =
         c && c->getCalledFunction() ? abi::parseCore(c->getCalledFunction()->getName()) : std::nullopt;
-    return cs && (cs->op == abi::Core::Measure || cs->op == abi::Core::QramStore || cs->op == abi::Core::TapeEffect ||
-                  cs->op == abi::Core::TapeEffectW);
+    return cs && (cs->op == abi::Core::Measure || (cs->op == abi::Core::QramStore && !tape) ||
+                  cs->op == abi::Core::TapeEffect || cs->op == abi::Core::TapeEffectW);
   };
   bool any = false;
   for (Instruction *X = first; X && !any; X = X->getNextNode()) {
@@ -692,7 +711,7 @@ void dispatch(LoweringContext &ctx, Instruction &I) {
   dispatchOne(ctx, I);
   bus::inPlaceAfter(ctx, I);
   if (segment)
-    if (Instruction *at = flushPointAt(bb, prev, B.GetInsertBlock(), B.GetInsertPoint()))
+    if (Instruction *at = flushPointAt(bb, prev, B.GetInsertBlock(), B.GetInsertPoint(), tapeAt(ctx, &I)))
       closeRegionRails(ctx, I, at, limit);
   if (!bus::versionChange(ctx, I) || bus::notesOwnChange(ctx, I))
     return;

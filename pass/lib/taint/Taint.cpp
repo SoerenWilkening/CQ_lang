@@ -100,7 +100,8 @@ bool isTheta(const Function *F) { return F && F->getName().starts_with("cq_theta
 bool isMeasure(const Function *F) { return F && F->getName().starts_with("cq_measure_"); }
 bool isPhi(const Function *F) { return F && F->getName() == "cq_phi"; }
 bool isInvertMarker(const Function *F) {
-  return F && (F->getName() == "__cq_invert_begin" || F->getName() == "__cq_invert_end");
+  return F && (F->getName() == "__cq_invert_begin" || F->getName() == "__cq_invert_end" ||
+               F->getName() == "__cq_tape_begin" || F->getName() == "__cq_tape_end");   // cq-4xyix: rule 5's markers
 }
 
 // LLVM math intrinsics that rule 18 routes to the libm function of the same name (175, 184); the same
@@ -343,7 +344,7 @@ private:
   bool ownKeptAK(SpecState &S);
   SpecState *getSpec(Function *F, std::vector<Lanes> formal, const std::vector<Type *> &tys, bool ctl, bool pure,
                      const std::vector<uint64_t> &bounds, const std::vector<unsigned> &boundFormals = {}, bool plain = false,
-                     bool table = false, uint8_t rm = 0);
+                     bool table = false, uint8_t rm = 0, bool tape = false);
   void analyze(SpecState &S);
   // Rule 23, §1.4 (owner 2026-11-12, cq-a9ij3): the mode word of a call of G from cur at the current point.
   uint8_t modeWord(const Function *G);
@@ -397,6 +398,14 @@ private:
   bool fnGlobalsBuilt = false;
   void demoteGlobals(SpecState &S);
   void collectDemotedGlobals();
+  // Rule 20 (d): the pointers that may reach main's argv/envp memory (read off the IR once, per function in use order),
+  // the local pointer formals they reach, and whether some store, copy or host call may write that memory.
+  DenseMap<const Function *, SmallVector<const Value *, 8>> argvCand;
+  std::set<std::pair<const Function *, unsigned>> argvFormals;
+  bool argvCandBuilt = false, argvWritten = false;
+  void buildArgvCand();
+  void computeArgvHost(SpecState &S);
+  void demoteArgv(SpecState &S);
   // The host-resident object p reaches, else nullptr (rule 20: no pointer is otherwise resolved).
   const Value *hostObject(const Value *ptr);
   bool quantumScope(const BasicBlock *BB) const { return blockCT(BB) || cur->ctl; }
@@ -431,6 +440,7 @@ private:
     std::vector<uint64_t> bounds;
     std::vector<unsigned> boundFormals;
     uint8_t rm = 0;
+    bool tape = false;
   };
   std::map<std::tuple<std::string, const CallBase *, const Function *>, CalleeMemo> calleeMemo;
   void solve();
@@ -851,7 +861,7 @@ static Lanes cloneResultLanes(const SpecState &C, unsigned n) {
 
 SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::vector<Type *> &tys, bool ctl, bool pure,
                              const std::vector<uint64_t> &bounds, const std::vector<unsigned> &boundFormalsIn, bool plain,
-                             bool table, uint8_t rm) {
+                             bool table, uint8_t rm, bool tape) {
   // Rule 18, §1.4: a clone exists once per taint mask of its scalar formals, and a quantum scalar formal is one rail. Byte
   // lanes of an integer actual (x & 4095) never split a mask digit: its whole field is the rail, so calls whose actuals
   // differ only in their quantum bytes reach one clone.
@@ -904,6 +914,8 @@ SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::
     key += 't';
   if (rm)
     key += rm == 1 ? "|rm" : "|rmq";
+  if (tape)
+    key += "|keep";
   for (size_t i = 0; i < bounds.size(); ++i) {
     key += ":b";
     key += std::to_string(boundFormals[i]);
@@ -925,10 +937,11 @@ SpecState *Analyzer::getSpec(Function *F, std::vector<Lanes> formal, const std::
   S->plain = plain;
   S->table = table;
   S->rm = rm;
+  S->tape = tape;
   // Rule 23 (cq-a9ij3): an _rmq clone's mode is the caller's rail on every path of its body.
   if (rm == 2)
     S->fenvIn |= 1;
-  bool zero = !ctl && !pure && !plain && !table && !rm && S->bounds.empty();
+  bool zero = !ctl && !pure && !plain && !table && !rm && !tape && S->bounds.empty();
   for (const Lanes &l : S->formal)
     zero = zero && l.none();
   S->inPlace = zero && !S->declared;
@@ -1869,6 +1882,8 @@ const Value *Analyzer::hostBase(const Value *p) {
 }
 
 const Value *Analyzer::hostObject(const Value *ptr) {
+  if (cur->argvHost.count(ptr))
+    return ptr;   // rule 20 (d)
   const Value *b = hostBase(ptr);
   if (!b)
     return nullptr;
@@ -2052,11 +2067,201 @@ void Analyzer::collectDemotedGlobals() {
     for (const GlobalVariable *GV : S->failGlobals)
       if (st.demotedGlobals.insert(GV).second)
         st.changed = true;
+    // Rule 20 (d): the same clones are asked.
+    if (S->failArgv && !st.argvDemoted)
+      st.argvDemoted = st.changed = true;
+    for (auto &f : S->failFormals)
+      if (st.demotedFormals.insert(f).second)
+        st.changed = true;
     for (auto &[CB, v] : S->callees)
       for (SpecState *C : v)
         if (!C->table || row(C->F))
           work.push_back(C);
   }
+}
+
+// Rule 20 (d): main's argv and envp formals and what may derive from them (getelementptr, phi, select, a pointer loaded
+// through one, an actual of a local function's pointer formal), read off the IR; whether anything may write the memory.
+void Analyzer::buildArgvCand() {
+  argvCandBuilt = true;
+  Function *Main = st.M->getFunction("main");
+  if (!Main || Main->isDeclaration() || Main->hasLocalLinkage())
+    return;
+  SmallVector<const Value *, 16> work;
+  SmallPtrSet<const Value *, 32> seen;
+  auto add = [&](const Value *V) {
+    if (seen.insert(V).second) {
+      work.push_back(V);
+      const Function *F = isa<Argument>(V) ? cast<Argument>(V)->getParent() : cast<Instruction>(V)->getFunction();
+      argvCand[F].push_back(V);
+    }
+  };
+  for (unsigned i : {1u, 2u})
+    if (i < Main->arg_size() && Main->getArg(i)->getType()->isPointerTy()) {
+      argvFormals.insert({Main, i});
+      add(Main->getArg(i));
+    }
+  while (!work.empty()) {
+    const Value *V = work.pop_back_val();
+    for (const Use &Us : V->uses()) {
+      const User *U = Us.getUser();
+      if (!isa<Instruction>(U))
+        continue;
+      if ((isa<GetElementPtrInst>(U) && Us.getOperandNo() == 0) || isa<PHINode>(U) ||
+          (isa<SelectInst>(U) && Us.getOperandNo() != 0)) {
+        add(U);
+      } else if (auto *LI = dyn_cast<LoadInst>(U)) {
+        if (LI->getType()->isPointerTy())
+          add(LI);
+      } else if (auto *SI = dyn_cast<StoreInst>(U)) {
+        argvWritten = argvWritten || SI->getPointerOperand() == V;
+      } else if (auto *MI = dyn_cast<MemIntrinsic>(U)) {
+        argvWritten = argvWritten || MI->getRawDest() == V;
+      } else if (auto *CB = dyn_cast<CallBase>(U)) {
+        const Function *G = CB->getCalledFunction();
+        if (!G || CB->isCallee(&Us)) {
+          argvWritten = true;
+          continue;
+        }
+        if (G->isIntrinsic())
+          continue;
+        unsigned i = CB->getArgOperandNo(&Us);
+        if (!G->isDeclaration() && !hostM(*G)) {
+          if (i < G->arg_size() && G->getArg(i)->getType()->isPointerTy() && !G->getArg(i)->hasByValAttr() &&
+              ((G->hasLocalLinkage() && !G->hasAddressTaken()) || (G == Main && (i == 1 || i == 2)))) {
+            argvFormals.insert({G, i});
+            add(G->getArg(i));
+          }
+        } else if (!CB->onlyReadsMemory() && !CB->onlyReadsMemory(i)) {
+          argvWritten = true;   // a host call that may write through the pointer
+        }
+      }
+    }
+  }
+}
+
+// Rule 20 (d): the greatest set of cur's candidates that reach argv memory under cur's taint, shrinking only.
+void Analyzer::computeArgvHost(SpecState &S) {
+  if (!argvCandBuilt)
+    buildArgvCand();
+  auto it = argvCand.find(S.F);
+  if (it == argvCand.end())
+    return;
+  if (!S.argvHostInit) {
+    S.argvHostInit = true;
+    S.argvHost.insert(it->second.begin(), it->second.end());
+  }
+  auto in = [&](const Value *v) { return S.argvHost.count(v) != 0; };
+  auto ok = [&](const Value *v) {
+    if (st.argvDemoted || L(v).any())
+      return false;
+    // A rule-14 exit read of v anywhere is an address rail: v is not argv-side at all (the query after the fixed point
+    // asks the value, not the read).
+    bool exitQ = false;
+    for (const User *U : v->users()) {
+      curUser = dyn_cast<Instruction>(U);
+      exitQ = exitQ || (curUser && exitRead(v));
+    }
+    curUser = nullptr;
+    if (exitQ)
+      return false;
+    if (auto *A = dyn_cast<Argument>(v))
+      return argvFormals.count({S.F, A->getArgNo()}) && !st.demotedFormals.count({S.F, A->getArgNo()});
+    if (auto *G = dyn_cast<GetElementPtrInst>(v))
+      return in(G->getPointerOperand()) && none_of(G->indices(), [&](const Use &u) { return L(u.get()).any(); });
+    if (auto *PN = dyn_cast<PHINode>(v))
+      return all_of(PN->incoming_values(), [&](const Use &u) { return in(u.get()); });
+    if (auto *SI = dyn_cast<SelectInst>(v))
+      return !L(SI->getCondition()).any() && in(SI->getTrueValue()) && in(SI->getFalseValue());
+    if (auto *LI = dyn_cast<LoadInst>(v))
+      return in(LI->getPointerOperand());
+    return false;
+  };
+  for (bool again = true; again;) {
+    again = false;
+    for (const Value *v : it->second)
+      if (in(v) && !ok(v)) {
+        S.argvHost.erase(v);
+        again = localChanged = true;
+      }
+  }
+}
+
+// Rule 20 (d): cur's users of its argv pointers, under (b)'s conditions plus a local formal's actual and an ordinary host
+// call's; a failing one is recorded on S, collectDemotedGlobals applies it when S is a clone the test asks.
+void Analyzer::demoteArgv(SpecState &S) {
+  auto it = argvCand.find(S.F);
+  auto in = [&](const Value *v) { return S.argvHost.count(v) != 0; };
+  auto userOk = [&](const Value *V, const Use &Us) {
+    auto *I = dyn_cast<Instruction>(Us.getUser());
+    if (!I)
+      return false;
+    if (in(I) || isa<ICmpInst>(I))
+      return true;
+    if (isa<GetElementPtrInst>(I) || isa<PHINode>(I) || isa<SelectInst>(I))
+      return false;
+    if (auto *LI = dyn_cast<LoadInst>(I))
+      return LI->getPointerOperand() == V;
+    if (auto *SI = dyn_cast<StoreInst>(I)) {
+      const Value *val = SI->getValueOperand();
+      return in(SI->getPointerOperand()) && !SI->isVolatile() && !L(val).any() && !quantumScope(I->getParent()) &&
+             (!val->getType()->isPtrOrPtrVectorTy() || isa<ConstantPointerNull>(val) || in(val));
+    }
+    if (auto *MI = dyn_cast<MemIntrinsic>(I)) {
+      if (L(MI->getLength()).any() || quantumScope(I->getParent()))
+        return false;
+      if (auto *MS = dyn_cast<MemSetInst>(MI))
+        return MS->getRawDest() == V && !L(MS->getValue()).any();
+      auto *MT = cast<MemTransferInst>(MI);
+      return MT->getRawDest() == V ? in(MT->getRawSource()) : hostObject(MT->getRawDest()) != nullptr;
+    }
+    if (auto *II = dyn_cast<IntrinsicInst>(I))
+      return II->isLifetimeStartOrEnd() || isa<DbgInfoIntrinsic>(II);
+    auto *CB = dyn_cast<CallBase>(I);
+    const Function *G = CB ? CB->getCalledFunction() : nullptr;
+    if (!G || CB->isCallee(&Us) || CB->isInlineAsm())
+      return false;
+    unsigned i = CB->getArgOperandNo(&Us);
+    StringRef n = G->getName();
+    if (n.starts_with("\x01_"))
+      n = n.drop_front(2);
+    if (n.starts_with("cq_") || n.starts_with("cqrt_") || n.starts_with("__cq"))
+      return false;
+    bool body = !G->isDeclaration() && !hostM(*G);
+    if (body && i < G->arg_size() && argvFormals.count({G, i}) && !st.demotedFormals.count({G, i}))
+      return true;
+    // A call that only reads through the actual and keeps no copy of it (its bus loads read HOST cells).
+    if ((CB->onlyReadsMemory() || CB->onlyReadsMemory(i)) && CB->doesNotCapture(i))
+      return true;
+    // Rule 16's ordinary host call, made as it stands.
+    if (body || isFenvCall(n) || is_contained(st.opts.listed, n) || streamCallee(*G) || quantumScope(I->getParent()) ||
+        S.effectEntries.count(CB))
+      return false;
+    return none_of(CB->args(), [&](const Use &a) { return L(a.get()).any(); });
+  };
+  if (it != argvCand.end())
+    for (const Value *V : it->second) {
+      if (!in(V))
+        continue;
+      for (const Use &Us : V->uses())
+        if (!S.failArgv && !userOk(V, Us)) {
+          S.failArgv = true;
+          st.changed = true;
+        }
+    }
+  if (argvFormals.empty())
+    return;
+  // A local callee's argv formal passed an untainted pointer that does not reach argv memory (a tainted one reaches a
+  // clone whose formal is a rail, never argv-side).
+  for (const BasicBlock *BB : fn(S.F).rpo)
+    for (const Instruction &I : *BB)
+      if (auto *CB = dyn_cast<CallBase>(&I))
+        if (const Function *G = CB->getCalledFunction())
+          for (unsigned i = 0; i < CB->arg_size() && i < G->arg_size(); ++i) {
+            const Value *a = CB->getArgOperand(i);
+            if (argvFormals.count({G, i}) && !in(a) && !L(a).any() && S.failFormals.insert({G, i}).second)
+              st.changed = true;
+          }
 }
 
 // Rule 24: a volatile access is unobservable when its pointer operand is, through getelementptrs with untainted
@@ -2118,6 +2323,8 @@ void Analyzer::transferLoad(LoadInst &LI) {
       globalUsersShape(*GV, &it->second);
     changes = it->second;
   }
+  if (obj && cur->argvHost.count(obj))
+    changes = argvWritten;   // rule 20 (d), the same for argv/envp memory
   if (!host || changes)
     cur->busLoad = true;
   setL(&LI, host ? Lanes(n) : allLanes(n));
@@ -2127,8 +2334,9 @@ void Analyzer::transferStore(Instruction &I, Value *ptr, Value *val) {
   auto *SI = dyn_cast<StoreInst>(&I);
   bool observable = SI && SI->isVolatile() && observableVolatile(ptr, ownTainted());
   if (SI && !observable && hostObject(ptr) && !L(val).any() && !quantumScope(I.getParent())) {
-    // A plain store into a host-resident object (rule 20). A global outlives the call: rule 19's store to outer memory.
-    if (isa<GlobalVariable>(hostObject(ptr)))
+    // A plain store into a host-resident object (rule 20). A global, argv memory outlive the call: rule 19's store to
+    // outer memory.
+    if (!isa<AllocaInst>(hostObject(ptr)))
       cur->writesOuter = true;
     return;
   }
@@ -2147,8 +2355,8 @@ void Analyzer::transferMemIntrinsic(MemIntrinsic &MI) {
     bool plainCopy = isa<MemSetInst>(MI) ? !L(cast<MemSetInst>(MI).getValue()).any()
                                          : hostObject(cast<MemTransferInst>(&MI)->getRawSource()) != nullptr;
     if (plainCopy) {
-      if (isa<GlobalVariable>(H))
-        cur->writesOuter = true;   // rule 19: a host-resident global outlives the call
+      if (!isa<AllocaInst>(H))
+        cur->writesOuter = true;   // rule 19: a host-resident global, argv memory outlive the call
       return;
     }
   }
@@ -2246,6 +2454,9 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
   if (!rm && !viaIntrinsic && !anyQ && !plain && (fenvNow() & 2) && !G->isDeclaration() && !hostM(*G) &&
       touchesEnvM(*G))
     rm = 2;
+  // cq-4xyix (CR rule 5 Tape region): a callee with a body called inside a tape region (between the markers, or from a
+  // `_keep` clone) is its `_keep` clone: the stores and overtaken load copies of its body run inside the region too.
+  bool tape = (cur->tape || inTapeRegion(CB)) && !G->isDeclaration() && !hostM(*G);
   // cq-1c5j: the second run takes the first run's final key of this call at once, when it covers what the
   // actuals give now (lanes only rise during the fixed point).
   if (!calleeMemo.empty()) {
@@ -2256,12 +2467,13 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
       for (unsigned i = 0; i < formal.size() && covers; ++i)
         covers = m.formal[i].size() == formal[i].size() && !formal[i].test(m.formal[i]);
       covers = covers && (rm == m.rm || m.rm == 2);   // the MODE fact only rises
+      covers = covers && (tape || !m.tape);
       if (covers)
         rm = m.rm;
-      bool inPlace = !plain && !m.ctl && m.bounds.empty() && !m.rm &&
+      bool inPlace = !plain && !m.ctl && m.bounds.empty() && !m.rm && !m.tape &&
                      llvm::none_of(m.formal, [](const Lanes &l) { return l.any(); });
       if (covers && !inPlace) {
-        SpecState *C = getSpec(G, m.formal, tys, m.ctl, false, m.bounds, m.boundFormals, plain, false, m.rm);
+        SpecState *C = getSpec(G, m.formal, tys, m.ctl, false, m.bounds, m.boundFormals, plain, false, m.rm, m.tape);
         recordCallee(CB, C);
         if (!CB.getType()->isVoidTy())
           setL(&CB, cloneResultLanes(*C, lanesOf(CB.getType())));
@@ -2278,12 +2490,15 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
     for (Type *T : tys)
       z.push_back(Lanes(lanesOf(T)));
     SpecState *C = getSpec(G, z, tys, false, false, {});
-    recordCallee(CB, C);
-    if (!CB.getType()->isVoidTy())
-      setL(&CB, C->ret);
-    if (C->effectful || C->hasTheta || C->hasPhi)
-      cur->hasEffect = cur->hasEffect || C->hasEffect;
-    return;
+    // cq-4xyix: inside a tape region, an own symbol that stores, loads from the bus or keeps an a_K is the `_keep` clone.
+    if (!(tape && (C->writesOuter || C->busLoad || C->busLoadT || C->keptAK))) {
+      recordCallee(CB, C);
+      if (!CB.getType()->isVoidTy())
+        setL(&CB, C->ret);
+      if (C->effectful || C->hasTheta || C->hasPhi)
+        cur->hasEffect = cur->hasEffect || C->hasEffect;
+      return;
+    }
   }
   // _ctl iff under a quantum predicate and the callee's body has a non-pure gate (rule 19). The
   // test reads the callee's specialization without the flag.
@@ -2305,7 +2520,7 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
   }
   bool ctl = false;
   if (underQ) {
-    SpecState *probe = getSpec(G, formal, tys, false, false, {}, {}, plain, false, rm);
+    SpecState *probe = getSpec(G, formal, tys, false, false, {}, {}, plain, false, rm, tape);
     // Rule 19: ... or a call cycle through itself (rule 14: the one clone with its activation counter). §1.4 _ctl, rule 5:
     // a bus access under a quantum predicate is the _controlled form, a load included ("no bus access is hoisted or
     // speculated"), so a callee that loads takes the predicate. A measurement is no template either: rule 19's controlled
@@ -2317,9 +2532,9 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
     // predicate seeds its chain (rule 14), so a_K reads 0 where the C program does not make the call. B is the clone's own, with
     // the call's `_b` bounds: a loop with B <= K leaves the callee unguarded.
     if (!ctl && probe->keptAK)
-      ctl = bounds.empty() ? true : getSpec(G, formal, tys, false, false, bounds, boundFormals, plain, false, rm)->keptAK;
+      ctl = bounds.empty() ? true : getSpec(G, formal, tys, false, false, bounds, boundFormals, plain, false, rm, tape)->keptAK;
   }
-  SpecState *C = getSpec(G, formal, tys, ctl, false, bounds, boundFormals, plain, false, rm);
+  SpecState *C = getSpec(G, formal, tys, ctl, false, bounds, boundFormals, plain, false, rm, tape);
   recordCallee(CB, C);
   if (!CB.getType()->isVoidTy()) {
     setL(&CB, cloneResultLanes(*C, lanesOf(CB.getType())));
@@ -3177,6 +3392,7 @@ void Analyzer::analyze(SpecState &S) {
     localChanged = false;
     computeCDT(S);
     computeExitQ(S);
+    computeArgvHost(S);
     demoteAllocas(S);
     // Loop-header phis made quantum by a tainted next-trip decision.
     SmallPtrSet<const PHINode *, 16> headerQ;
@@ -3320,6 +3536,7 @@ void Analyzer::analyze(SpecState &S) {
       internalError("taint: per-function fixed point does not converge");
   } while (localChanged);
   demoteGlobals(S);
+  demoteArgv(S);
   if (!S.taintedTerm.empty())
     S.anyQuantum = true;
   for (const BasicBlock *BB : fi.rpo)
@@ -3450,7 +3667,7 @@ void Analyzer::run() {
         continue;
       for (auto &[CB, v] : S->callees)
         for (SpecState *C : v)
-          calleeMemo[{S->key, CB, C->F}] = CalleeMemo{C->formal, C->ctl, C->bounds, C->boundFormals, C->rm};
+          calleeMemo[{S->key, CB, C->F}] = CalleeMemo{C->formal, C->ctl, C->bounds, C->boundFormals, C->rm, C->tape};
     }
     resetAnalysis();
     solve();
@@ -3466,6 +3683,8 @@ void Analyzer::resetAnalysis() {
   st.moduleHasEvent = false;
   st.quantumMemory = false;
   st.demotedGlobals.clear();
+  st.argvDemoted = false;
+  st.demotedFormals.clear();
   st.fenvSaved.clear();
   cur = nullptr;
   localChanged = false;
@@ -3906,6 +4125,7 @@ void Analyzer::finish() {
     P.plain = S->plain;
     P.table = S->table;
     P.rm = S->rm;
+    P.tape = S->tape;
     st.published.push_back(P);
     st.publishedState.push_back(S);
   };
@@ -4344,7 +4564,7 @@ bool measuredBefore(function_ref<bool(const Value *)> isQuantum, const Value *v,
 }
 
 bool Specialization::isEntry() const {
-  if (!F || F->isDeclaration() || ctl || pure || plain || table || rm || !bounds.empty())
+  if (!F || F->isDeclaration() || ctl || pure || plain || table || rm || tape || !bounds.empty())
     return false;
   return mask.find('1') == std::string::npos;
 }
@@ -4737,6 +4957,8 @@ const llvm::Value *TaintInfo::hostObjectOf(const llvm::Value *p, const Specializ
   const SpecState *SS = stateOf(I, S);
   if (!p->getType()->isPointerTy())
     return nullptr;
+  if (SS->argvHost.count(p))
+    return p;   // rule 20 (d): argv/envp memory
   const llvm::Value *base = walkHostBase(I, *SS, p);
   return base && hostResident(base, S) ? base : nullptr;
 }
@@ -4831,6 +5053,7 @@ void TaintInfo::print(llvm::raw_ostream &os) const {
     C.pure = P.pure;
     C.table = P.table;
     C.rm = P.rm;
+    C.keep = P.tape;
     if (P.F->isDeclaration()) {
       // Rule 27: the declared clone is the table clone of the arrangement the call's rails select (owner 2026-11-20).
       SmallVector<Type *, 8> ls;

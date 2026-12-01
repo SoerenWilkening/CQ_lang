@@ -56,6 +56,34 @@ bool isTheta(const Value *v) {
   return G && G->isDeclaration() && G->getName().starts_with("cq_theta_") && c->arg_size() == 2;
 }
 
+// Does a path from S reach the reader I of v while I still reads the instance of v that S's run saw? A path through v's
+// definition makes v again (a later trip of a loop: rules 5, 14, cq-ghz2x), so it does not count; a phi reader may read v
+// across a back edge and always counts.
+bool reachesReader(const Instruction *S, const Instruction *I, const Value *v) {
+  auto *D = dyn_cast<Instruction>(v);
+  if (!D || isa<PHINode>(I))
+    return isPotentiallyReachable(S, I);
+  const BasicBlock *DB = D->getParent(), *IB = I->getParent();
+  if (S->getParent() == IB && S->comesBefore(I))
+    return true;
+  SmallPtrSet<const BasicBlock *, 16> seen;
+  SmallVector<const BasicBlock *, 16> work(succ_begin(S->getParent()), succ_end(S->getParent()));
+  while (!work.empty()) {
+    const BasicBlock *b = work.pop_back_val();
+    if (!seen.insert(b).second)
+      continue;
+    if (b == DB) {
+      if (IB == DB && I->comesBefore(D))
+        return true;
+      continue;
+    }
+    if (b == IB)
+      return true;
+    work.append(succ_begin(b), succ_end(b));
+  }
+  return false;
+}
+
 bool range01(const LoadInst &L) {
   MDNode *md = L.getMetadata(LLVMContext::MD_range);
   if (!md || !L.getType()->isIntegerTy())
@@ -1469,7 +1497,7 @@ void lowerWithChanges(LoweringContext &ctx, Form &F, const Plan &P) {
           if (I == F.S || I == F.trunc || I == F.zext ||
               any_of(F.steps, [&](const Step &st) { return st.def == I || is_contained(st.arms, I); }))
             return true;
-          return !isPotentiallyReachable(F.S, I);
+          return !reachesReader(F.S, I, v);
         }))
       continue;
     Operand o = ctx.operand(v);

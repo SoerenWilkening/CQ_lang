@@ -171,6 +171,16 @@ void coreRoles(Sig &S, const CallBase &CB) {
   case Core::InvertEnd:
     S.res = Res::None;   // rule 17: events of the host execution, no rail
     break;
+  case Core::KeepBegin:   // rule 5 Tape region (BACKEND_ABI §1.16): events of the host execution, no rail
+    R.push_back(Role::Classical);
+    S.res = Res::None;
+    break;
+  case Core::KeepEnd:
+    S.res = Res::None;
+    break;
+  case Core::Keep:   // the open tape's next rail: |0> on the tape's first run, whatever an earlier run left otherwise
+    S.res = Res::Dirty;
+    break;
   case Core::Cell:   // BACKEND_ABI §1.10: (m, addr) -> the cell handle, no rail of its own (cellHandles checks its uses)
     R.append({Role::Read, Role::Classical});
     S.res = Res::Word;

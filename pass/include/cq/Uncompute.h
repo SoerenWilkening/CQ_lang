@@ -135,6 +135,10 @@ public:
   // reaching P) under its block's selector, and each deferred item that is then ready, to a fixed point.
   // liveLater: the handles an instruction lowered after P may still read (the caller's contract).
   void flushBefore(llvm::Instruction *point, llvm::ArrayRef<llvm::Value *> *liveLater);
+  // cq-ghz2x (CR rules 5, 14): a rule-14 trip's segment that a classical branch splits (rule 5's Readers test). Before
+  // `point` (the terminator of the segment's last block), the pending rails defined in the segment's other `blocks` whose
+  // every use and pending reader lies in the segment before `point`, as flushBefore resolves those of point's own block.
+  void flushSegment(llvm::Instruction *point, llvm::ArrayRef<llvm::BasicBlock *> blocks);
   void flushAtExit(llvm::ReturnInst *);
   // cq-4593 (cq-arch 2026-11-02, CR rule 17): begin/end are the new-IR cqrt_invert_begin/_end calls of one
   // cq_invert region. No flush places the item of a rail pending at openInvert until closeInvert, which
@@ -208,4 +212,8 @@ private:
 // handle cqrt_cell_<W> (no _unc, no free), and an uncontrolled one only measured right after is measured on the cell handle.
 // Run once the module is built.
 void relaxLoads(llvm::Module &);
+// cq-4xyix, cq-ys54x (CR rule 5 Tape region, BACKEND_ABI §1.16): a load copy inside a tape region (not measured or rotated)
+// becomes `h = cqrt_keep_<W>()` and the load's `_unc` spelling into it; a loading clone's result copied into a tape rail
+// (keepCallResult) is read from that rail; a marked a_K is a tape rail. Run before relaxLoads.
+void keepLoads(llvm::Module &);
 }

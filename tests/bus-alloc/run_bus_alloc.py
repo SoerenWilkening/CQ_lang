@@ -29,6 +29,10 @@ probes/hostglobal.O1.ll (cq-q4yi5): rule 20 (c), an internal non-constant global
 (a classical angle, no bus access); a rail stored into one, a store under a quantum predicate, or a store in a _ctl clone
 puts it on the bus; a callee's plain load of such a global places its twin as a bus load does (hg_twin); each entry
 §6-equal (`--light`).
+probes/argvhost.O1.ll, argvdemote.O1.ll (cq-tx88t): rule 20 (d), main's argv memory is host-resident: argv[1] is no bus load
+(no 8-byte qram load, no __cq_pointer), atoi/strtol of it plain host calls, a static helper's loop over it plain loads, a
+load under a quantum predicate tested by __cq_argv_in; a rail stored into argv[1][0] puts argv memory on the bus.
+Structural only: `cqcheck user` drives no main(argc, argv).
 """
 import argparse
 import re
@@ -135,6 +139,13 @@ HOSTGLOBAL = {
     "hg_pred": ([r"@cqrt_qram_store_f64_hl_controlled\(", r"@cqrt_qram_load_f64"], []),
     "hg_ctl": ([r"@cqrt_qram_load_f64"], []),
     "hg_twin": ([], [r"@cqrt_qram_"]),   # rd_i's result is kept or its twin runs before the plain store (§6 decides)
+}
+# Rule 20 (d) (cq-tx88t): (probe, function) -> (patterns that must occur, patterns that must not).
+ARGV_BUS = [r"@cqrt_qram_load_i64", r"@__cq_pointer\("]
+ARGV = {
+    ("argvhost", "main"): ([r"call i32 @atoi\(ptr", r"call i64 @strtol\(ptr", r"call i32 @__cq_argv_in\(ptr"], ARGV_BUS),
+    ("argvhost", "av_parse"): ([r"load i8, ptr"], [r"@cqrt_qram_"]),
+    ("argvdemote", "main"): ([r"@cqrt_qram_load_i64"], []),
 }
 # Rule 5 In-place form under a quantum predicate (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
 # At a classical address the controlled gate acts on the cell handle (cq-iyl1a).
@@ -306,6 +317,30 @@ def check_hostload(a, name="hostload", table=HOSTLOAD):
     return failures
 
 
+def check_argv(a):
+    failures = 0
+    for probe in ("argvhost", "argvdemote"):
+        if a.entry and probe not in a.entry:
+            continue
+        src, lowered = PROBES / f"{probe}.O1.ll", OUT / f"{probe}.lowered.ll"
+        e = lower(a, src, lowered)
+        if e:
+            print(f"FAIL {probe}: {e}")
+            failures += 1
+            continue
+        text = lowered.read_text()
+        for (pr, fn), (must, mustnot) in ARGV.items():
+            if pr != probe:
+                continue
+            b = body(text, fn)
+            why = [] if b else ["no lowered body"]
+            why += [f"no {p}" for p in must if not re.search(p, b)]
+            why += [f"has {p}" for p in mustnot if re.search(p, b)]
+            print(("FAIL " if why else "ok   ") + f"{probe}:{fn}" + ("" if not why else ": " + "; ".join(why)))
+            failures += bool(why)
+    return failures
+
+
 def check_cell_callees(a):
     """cq-iyl1a: the callees of ce_callee (lowered by check_hostload's run of cell.O1.ll) hold the cell handle forms and
     no bus access."""
@@ -396,6 +431,7 @@ def main():
     failures += check_hostload(a, "loadrelax", LOADRELAX)
     failures += check_hostload(a, "cell", CELL)
     failures += check_hostload(a, "hostglobal", HOSTGLOBAL)
+    failures += check_argv(a)
     failures += check_cell_callees(a)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)

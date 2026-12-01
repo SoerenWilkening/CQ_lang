@@ -15,6 +15,10 @@
  *                                              way (-Wl,-U,_cqrt_qram_pointer).
  *   void __cq_data(int32_t h)                  BACKEND_ABI §1.10 Data: forwards to cqrt_qram_data the same way
  *                                              (-Wl,-U,_cqrt_qram_data).
+ *   int32_t __cq_argv_in(const void *p, int64_t n)   CR rule 20 (d): nonzero iff [p, p + n) is inside argv's or envp's
+ *                                              vector (its null included) or one of their strings (its NUL included),
+ *                                              as the process gave them to main (_NSGetArgv, _NSGetEnviron at the
+ *                                              first call)
  *   void __cq_clone_register(fn, sig, clone, ctl, unc, ctl_unc), void *__cq_clone_resolve(fn, kind),
  *   int32_t __cq_clone_count(sig), void *__cq_clone_at(sig, i)    the process-wide clone table; sig by string
  *
@@ -25,6 +29,7 @@
  * __cq_host_snapshot / __cq_host_restore: called by the checker's shot worker only (checker/rt/core.c, weak there), so
  * that between two samples of one process the arena is what the setup left: the setup's blocks put back, the rest fresh
  * zero pages. The statics of this file are in __DATA, which the worker puts back itself. */
+#include <crt_externs.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,4 +242,32 @@ void *__cq_clone_at(const char *sig, int32_t idx) {
       return (void *)rows[i].fn;
   fprintf(stderr, "cq: __cq_clone_at: index %d past the rows of '%s'\n", (int)idx, sig);
   abort();
+}
+
+/* ---- argv and envp (CR rule 20 (d)) ---- */
+
+static int argv_inside(uintptr_t a, uintptr_t b, uintptr_t lo, uintptr_t hi) { return lo <= a && a <= b && b <= hi; }
+
+/* One vector and its strings: [p, p + n) inside the vector (its null cell included) or inside one string (its NUL
+ * included). */
+static int argv_vector_in(char **v, uintptr_t a, uintptr_t b) {
+  if (!v)
+    return 0;
+  size_t k = 0;
+  for (; v[k]; ++k)
+    if (argv_inside(a, b, (uintptr_t)v[k], (uintptr_t)v[k] + strlen(v[k]) + 1))
+      return 1;
+  return argv_inside(a, b, (uintptr_t)v, (uintptr_t)(v + k + 1));
+}
+
+int32_t __cq_argv_in(const void *p, int64_t n) {
+  /* shortcut: envp is environ at the first call, which is main's envp unless the program replaced environ before;
+     a linear scan per call, fine for loads under a quantum predicate. */
+  static char **envp;
+  if (!envp)
+    envp = *_NSGetEnviron();
+  uintptr_t a = (uintptr_t)p, b = a + (uintptr_t)n;
+  if (n < 0 || b < a)
+    return 0;
+  return argv_vector_in(*_NSGetArgv(), a, b) || argv_vector_in(envp, a, b);
 }

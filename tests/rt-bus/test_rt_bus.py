@@ -254,6 +254,52 @@ class Scenarios(unittest.TestCase):
         ev = self.ok("invert")
         self.assertEqual([e["op"] for e in bus(ev)][:2], ["swap", "swap"])
 
+    # ---- tape regions (BACKEND_ABI §1.16, CR rule 5 Tape region, rule 17 Memory; cq-4xyix)
+
+    def tape_rails(self, ev):
+        return [r["v"] for r in live(ev) if r["role"] == "tape_keep"]
+
+    def test_tape_forward_then_inverse(self):
+        for name in ("tape_a0", "tape_a1"):
+            with self.subTest(name):
+                ev = self.ok(name)
+                self.assertEqual(self.tape_rails(ev), ["0x0"])
+                self.assertEqual(roles(ev), ["tape_keep"])   # the value and control rails were freed: not kept
+                self.assertEqual(cells(ev), [])
+
+    def test_tape_two_stores(self):
+        ev = self.ok("tape_b")
+        self.assertEqual([e["v"] for e in ev if e["ev"] == "out_mem"], ["0x60", "0x1020304"])
+        self.assertEqual(self.tape_rails(ev), ["0x0", "0x0"])
+        self.assertEqual(roles(ev), ["frozen", "tape_keep", "tape_keep"])
+
+    def test_tape_load_copy(self):
+        ev = self.ok("tape_c")
+        self.assertEqual(self.tape_rails(ev), ["0x0", "0x0"])   # the load copy and the store's slot
+        self.assertEqual(roles(ev), ["tape_keep", "tape_keep"])
+
+    def test_tape_inverse_first(self):
+        ev = self.ok("tape_d")
+        self.assertEqual(self.tape_rails(ev), ["0x0"])
+
+    def test_tape_forward_twice(self):
+        ev = self.ok("tape_e")
+        self.assertEqual(self.tape_rails(ev), ["0x5"])
+
+    def test_tape_violations(self):
+        for name, want in (("v_keep_width", ["keep_width"]), ("v_keep_count", ["keep_count"]),
+                           ("v_keep_unbalanced", ["keep_unbalanced", "keep_unbalanced"]), ("v_keep_free", ["keep_free"])):
+            with self.subTest(name):
+                _, ev = sc(name)
+                self.assertEqual(viol(ev), want, [e for e in ev if e["ev"] == "violation"])
+        _, ev = sc("v_keep_free")
+        self.assertEqual(self.tape_rails(ev), ["0x0"])   # still on its tape
+
+    def test_store_in_invert_without_tape(self):
+        ev = self.ok("tape_g")
+        self.assertEqual([r["v"] for r in live(ev) if r["role"] == "tape_slot"], ["0x42"])
+        self.assertEqual(roles(ev), ["store_kept", "tape_slot"])
+
 
 # ---- the references, under a hand driver ------------------------------------------------------------------------------
 
@@ -362,6 +408,27 @@ class CellForms(unittest.TestCase):
         for v in rows:   # the structural verifier is the pass's: not judged here
             self.assertEqual((v["example"], v["s6"], v["c_oracle"]), (v["example"], "pass", "pass"), v["reasons"][:5])
         self.assertEqual(len(rows), 3)
+
+class TapeUser(unittest.TestCase):
+    """cq-4xyix: cqcheck user on a hand-made lowering with tape regions (tape/): the C program runs the markers as no-ops,
+    the kept tape rail is no leak, and the tape-clean line reports the rail x left on the tape; --tape-clean fails it."""
+    TAPE = HERE / "tape"
+
+    def user(self, *extra):
+        return subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(self.TAPE / "tape_twice.O1.ll"),
+                               "--lowered", str(self.TAPE / "tape_twice.lowered.ll"), "--entry", "tape_twice", "--light", *extra],
+                              capture_output=True, text=True, cwd=ROOT / "checker", timeout=1200)
+
+    def test_reported(self):
+        c = self.user()
+        self.assertEqual(c.returncode, 0, c.stdout[-3000:] + c.stderr[-3000:])
+        self.assertRegex(c.stdout, r"tape-clean: 1 tape region rail\(s\) \(role tape_keep\); \d+ of \d+ samples leave one non-zero")
+
+    def test_tape_clean_fails(self):
+        c = self.user("--tape-clean")
+        self.assertEqual(c.returncode, 1, c.stdout[-3000:] + c.stderr[-3000:])
+        self.assertIn("tape-clean: 1 tape region rail(s) not 0 at exit", c.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

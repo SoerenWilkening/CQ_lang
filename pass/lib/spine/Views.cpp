@@ -355,6 +355,8 @@ bool lowerNarrow(LoweringContext &ctx, Instruction &I) {
   if (auto *z = dyn_cast<ZExtInst>(&I)) {
     if (!intZext(z))
       return false;
+    if (auto it = sh.views.find(z); it != sh.views.end() && !it->second.cell && !sh.binds.count(z))
+      return true;   // cq-ng1no: a register's next value as a view of its rail (regionBoolXor)
     SmallPtrSet<const Value *, 8> visiting;
     if (!zextSkippable(ctx, *z, visiting))
       return false;
@@ -384,6 +386,40 @@ bool lowerNarrow(LoweringContext &ctx, Instruction &I) {
   if (!cmp || !cmp->isEquality())
     return false;
   const Value *a = cmp->getOperand(0), *b = cmp->getOperand(1);
+  if (sh.regionBoolXor.count(cmp)) {
+    // CR rule 17 (cq-ng1no): y ^= z on the register's rail R in place, copy_i1(z, R) (a literal: xorc_i1). The rails still to
+    // be uncomputed that read R's old value are uncomputed first (the gate changes R).
+    if (!sh.views.count(a))
+      std::swap(a, b);
+    auto va = sh.views.find(a);
+    if (va == sh.views.end() || va->second.bits != 1)
+      internalError("spine: a register's bool xor whose operand is no view of its rail", &I);
+    Value *R = va->second.rail;
+    Operand z = narrowOperand(ctx, b, 1);
+    if (z.handle && z.v == R)
+      internalError("spine: a register's bool xor with itself", &I);
+    SmallVector<RailId, 4> unplace;
+    if (ctx.unc().recorded(R)) {
+      SmallVector<Value *, 4> work(ctx.unc().pendingReaders(ctx.unc().idOf(R)));
+      for (size_t k = 0; k < work.size(); ++k) {
+        if (!ctx.unc().recorded(work[k]) || is_contained(unplace, ctx.unc().idOf(work[k])))
+          continue;
+        unplace.push_back(ctx.unc().idOf(work[k]));
+        append_range(work, ctx.unc().pendingReaders(ctx.unc().idOf(work[k])));
+      }
+    }
+    RailType w{Kind::Int, 1};
+    CallInst *g = z.handle ? ctx.emitCore(abi::CoreSpec{abi::Core::Copy, w}, {z.v, R})
+                           : ctx.emitCore(abi::CoreSpec{abi::Core::Xorc, w}, {R, z.v});
+    if (!unplace.empty())
+      ctx.unc().flushRailsBefore(unplace, g);
+    // A register whose value at the begin was rule-5 garbage is kept: its rail no longer holds that value (rule 17).
+    if (ctx.unc().recorded(R) && ctx.unc().liveRole(ctx.unc().idOf(R)) == Role::Garbage)
+      ctx.unc().setRole(ctx.unc().idOf(R), Role::Kept);
+    bindOperand(ctx, &I, Operand{R, true});
+    sh.regionGated.insert(&I);
+    return true;
+  }
   unsigned M = 0;
   for (const Value *w : {a, b}) {
     unsigned m = 0;

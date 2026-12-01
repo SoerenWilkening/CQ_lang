@@ -45,6 +45,12 @@ would need argv's object to agree with a sampled argc.
 samples at one argument tuple), sample 0's group first, then spread over their sizes (`subset`);
 None compares every sample.
 
+Tape regions (cq_tape_begin/end, CR rule 5 Tape region; cq-4xyix). The C program runs the markers as no-ops (the C oracle
+erases them); the lowered program's tape region rails (exit role tape_keep, BACKEND_ABI §1.16) are kept rails the C
+program has no counterpart of, never a leak. The report's `tape-clean` line (printed when any sample keeps one, or with
+`--tape-clean`) says whether every one reads 0 at exit on every sample: what rule 17 Memory promises after a run of R and
+a later run of cq_invert(R) on the same tape. With `--tape-clean` a sample where one does not is a FAIL reason.
+
 Exit status: 0 when the lowered program is §6-equal to the C program on every compared sample, 1 when
 it differs (the reasons are printed), 2 when the check could not be decided (bad arguments, an
 internal error of the checker, no sample in the C program's domain, or a gate matching out of the
@@ -533,8 +539,25 @@ def define_undefined_data(text: str) -> str:
     return _EXTERN_DATA.sub(define, text)
 
 
-def check(o1: Path, lowered: Path, entry: str, samples: Optional[int], work: Path) -> Tuple[int, List[str]]:
-    """(status, report lines)."""
+def tape_clean(ours) -> Tuple[int, List[str]]:
+    """CR rule 17 Memory (cq-4xyix): a run of R on tape `id` and a later run of cq_invert(R) on it return every rail of
+    the tape to |0>. The most tape region rails (exit role tape_keep, BACKEND_ABI §1.16) a sample keeps, and a reason per
+    sample where one of them does not read 0."""
+    most, dirty = 0, []
+    for i, rr in enumerate(ours):
+        rows = [r for r in rr.kept or [] if r.get("role") == "tape_keep"]
+        most = max(most, sum(int(r.get("n", 1)) for r in rows))
+        nz = [r for r in rows if int(str(r.get("v")), 16) != 0]
+        if nz:
+            dirty.append(f"sample {i}: tape-clean: {len(nz)} tape region rail(s) not 0 at exit (first: rail {nz[0].get('h')} "
+                         f"{nz[0].get('w')} = {nz[0].get('v')})")
+    return most, dirty
+
+
+def check(o1: Path, lowered: Path, entry: str, samples: Optional[int], work: Path,
+          tape_clean_check: bool = False) -> Tuple[int, List[str]]:
+    """(status, report lines). `tape_clean_check` (--tape-clean): a tape region rail not 0 at exit fails (tape_clean);
+    without it the tape-clean line only reports, when the lowered program keeps any."""
     from cqcheck import compare, oracle, run, sampling
     o1_text = sampling.natural_cycles(define_undefined_data(Path(o1).read_text()), work)
     low_text = define_undefined_data(Path(lowered).read_text())
@@ -591,6 +614,14 @@ def check(o1: Path, lowered: Path, entry: str, samples: Optional[int], work: Pat
         reasons = list(compare.compare(ours, cres, "c", classical_key=ckey, registers=regs, stats=stats))
         lines.append(f"cqcheck user: {len(extra)} more samples of {len({ckey(s) for s in extra})} classical "
                      f"group(s) compared, where a measurement was unidentified (cq-pdstc; now {len(chosen)} samples)")
+    ntape, dirty = tape_clean(ours)
+    if ntape or tape_clean_check:
+        lines.append(f"cqcheck user: tape-clean: {ntape} tape region rail(s) (role tape_keep); "
+                     + (f"{len(dirty)} of {len(ours)} samples leave one non-zero at exit" if dirty else
+                        "every one reads 0 at exit on every sample")
+                     + ("" if tape_clean_check else " (reported only; --tape-clean makes a non-zero one a FAIL)"))
+        if tape_clean_check:
+            reasons += dirty
     status = verdict(reasons, stats.get("compared"))
     nq2 = len(stats.get("q2") or [])
     ndr = len(stats.get("deferred") or [])
@@ -621,7 +652,7 @@ def check(o1: Path, lowered: Path, entry: str, samples: Optional[int], work: Pat
     return PASS_STATUS, lines
 
 
-def main(o1: str, lowered: str, entry: str, samples: Optional[int], light: bool = False) -> int:
+def main(o1: str, lowered: str, entry: str, samples: Optional[int], light: bool = False, tape_clean_check: bool = False) -> int:
     """cq-arch Z1: the C-oracle check of one program; the exit status (0 pass, 1 fail, 2 error, 3 PASS (STRUCTURE
     ONLY))."""
     if light:
@@ -632,7 +663,7 @@ def main(o1: str, lowered: str, entry: str, samples: Optional[int], light: bool 
             if not Path(p).is_file():
                 raise UserCheckError(f"cqcheck user: {what} {p}: no such file")
         with tempfile.TemporaryDirectory(prefix="cqu-") as tmp:
-            status, lines = check(Path(o1), Path(lowered), entry, samples, Path(tmp))
+            status, lines = check(Path(o1), Path(lowered), entry, samples, Path(tmp), tape_clean_check)
     except UserCheckError as e:
         print(str(e), file=sys.stderr)
         return ERROR_STATUS

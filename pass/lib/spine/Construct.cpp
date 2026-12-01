@@ -133,7 +133,7 @@ void dropDeadSurface(Module &M) {
   for (Function &F : M) {
     StringRef n = F.getName();
     bool surface = n.starts_with("cq_theta_") || n.starts_with("cq_measure_") || n == "cq_phi" ||
-                   n == "__cq_invert_begin" || n == "__cq_invert_end";
+                   n == "__cq_invert_begin" || n == "__cq_invert_end" || n == "__cq_tape_begin" || n == "__cq_tape_end";
     if (surface && F.isDeclaration() && F.use_empty())
       dead.push_back(&F);
   }
@@ -1654,6 +1654,7 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
     return;
   }
   ReturnInst *nr;
+  Value *swapOut = nullptr;   // cq-ys54x: the rule-6 image a no-twin `_keep` clone returns (swapped into a tape rail)
   ArrayRef<calls::MintSlot> mints = calls::mintSites(ctx.T, ctx.S);
   if (ctx.S.table) {
     // §1.4: a table clone pushes the registers it minted, its twin pops them.
@@ -1701,6 +1702,9 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
     }
     Operand op = ctx.operand(rv);
     Value *v = op.v;
+    // cq-ys54x (CR rule 5 Tape region, rule 18): a `_keep` clone with no twin returns a rail its caller keeps: the copy-out
+    // (or a classical result's seed) is the tape's next rail.
+    bool keptTape = ctx.S.tape && !calls::hasTwin(ctx.T, ctx.S);
     if (copiedOut.count(rv)) {
       // Copied out on each incoming edge already (returnCopyOut): v is the phi of the result rails.
       if (!op.handle || CRT != handleTy(ctx.M.getContext()))
@@ -1710,9 +1714,16 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
       Value *lit = v;
       if (lit->getType()->isPointerTy())
         lit = B.CreatePtrToInt(lit, Type::getInt64Ty(ctx.M.getContext()));
+      if (keptTape) {
+        CallInst *f = ctx.emitCore(abi::CoreSpec{abi::Core::Keep, railTypeOf(lit->getType())}, {});
+        ctx.emitCore(abi::CoreSpec{abi::Core::Xorc, railTypeOf(lit->getType())}, {f, lit});
+        ctx.unc().recordExternal(f, Role::Tape);
+        v = f;
+      } else {
       CallInst *f = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, railTypeOf(lit->getType())}, {lit});
       ctx.unc().setRole(ctx.unc().recordSeed(f), Role::Result);
       v = f;
+      }
     } else if (op.handle && sh.ctlMeasured.count(op.v)) {
       // Rule 19, §1.4: the controlled-copy rail is returned as that rail, not copied (211).
       if (CRT != handleTy(ctx.M.getContext()))
@@ -1722,6 +1733,8 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
       if (CRT != handleTy(ctx.M.getContext()))
         internalError("spine: a clone with a quantum result whose return type is not the handle type", ret);
       ctx.unc().setRole(ctx.unc().idOf(op.v), Role::Result);
+      if (keptTape)
+        swapOut = op.v;
     } else if (op.handle && isa<CallBase>(rv) && !calls::hasTwin(ctx.T, ctx.S) && ctx.unc().recorded(op.v) &&
                ctx.unc().liveRole(ctx.unc().idOf(op.v)) == Role::Kept) {
       // cq-aa27m (rules 5, 6, 18; CR 556-559): the result of a callee with no twin is KEPT, never uncomputed, so a copy-out
@@ -1733,9 +1746,10 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
       if (CRT != handleTy(ctx.M.getContext()))
         internalError("spine: a clone with a quantum result whose return type is not the handle type", ret);
       RailType w = railTypeOf(rv->getType());
-      CallInst *f = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, w},
-                                 {Constant::getNullValue(irTypeOf(ctx.M.getContext(), w))});
-      RailId fid = ctx.unc().recordSeed(f);
+      CallInst *f = keptTape ? ctx.emitCore(abi::CoreSpec{abi::Core::Keep, w}, {})
+                             : ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, w},
+                                            {Constant::getNullValue(irTypeOf(ctx.M.getContext(), w))});
+      RailId fid = keptTape ? ctx.unc().recordExternal(f, Role::Tape) : ctx.unc().recordSeed(f);
       abi::CoreSpec cp{abi::Core::Copy, w};
       CallInst *c = ctx.emitCore(cp, {op.v, f});
       ctx.unc().recordCore(c, cp, {op, Operand{f, true}}, fid);
@@ -1751,6 +1765,18 @@ void Walker::emitCloneReturn(ReturnInst *ret) {
     nr = B.CreateRetVoid();
   }
   ctx.unc().flushAtExit(nr);
+  if (swapOut) {
+    // cq-ys54x (CR rule 5 Tape region): a rule-6 image a `_keep` clone with no twin returns cannot be uncomputed (204): it
+    // is swapped into the tape's next rail (t ^= r; r ^= t: r is |0> where t was, as a store's slot is on a forward run)
+    // and freed; the replay of cq_invert(R) swaps it back before it undoes what made it.
+    IRBuilder<> SB(nr);
+    RailType w = railTypeOf(ret->getReturnValue()->getType());
+    Value *t = SB.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Keep, w}));
+    SB.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Copy, w}), {swapOut, t});
+    SB.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Copy, w}), {t, swapOut});
+    SB.CreateCall(abi::declare(ctx.M, abi::CoreSpec{abi::Core::Free}), {swapOut});
+    nr->setOperand(0, t);
+  }
 }
 
 
@@ -1841,7 +1867,20 @@ Value *Walker::returnCopyOut(PHINode &phi) {
       sh.cur = &phi;
       Operand op = ctx.operand(v);
       CallInst *f;
-      if (op.handle) {
+      // cq-ys54x: a `_keep` clone with no twin copies out into the tape's next rail (emitReturn).
+      bool keptTape = ctx.S.tape && !calls::hasTwin(ctx.T, ctx.S);
+      if (keptTape) {
+        f = ctx.emitCore(abi::CoreSpec{abi::Core::Keep, w}, {});
+        RailId fid = ctx.unc().recordExternal(f, Role::Tape);
+        if (op.handle) {
+          abi::CoreSpec cp{abi::Core::Copy, w};
+          CallInst *c = ctx.emitCore(cp, {op.v, f});
+          ctx.unc().recordCore(c, cp, {op, Operand{f, true}}, fid);
+        } else {
+          ctx.emitCore(abi::CoreSpec{abi::Core::Xorc, w}, {f, op.v});
+        }
+        ctx.unc().setRole(fid, Role::Result);
+      } else if (op.handle) {
         f = ctx.emitCore(abi::CoreSpec{abi::Core::Alloc, w}, {Constant::getNullValue(irTypeOf(ctx.M.getContext(), w))});
         RailId fid = ctx.unc().recordSeed(f);
         abi::CoreSpec cp{abi::Core::Copy, w};
