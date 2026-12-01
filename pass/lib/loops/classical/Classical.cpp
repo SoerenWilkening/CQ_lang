@@ -613,8 +613,20 @@ void Unit::planRegionRegisters(Loop &L) {
       auto *br = d ? dyn_cast<BranchInst>(d->getTerminator()) : nullptr;
       ok &= br && (!br->isConditional() || !readsC(br->getCondition(), 0));
     }
-    // The image reaches the end: the next value is read after it.
-    ok &= rolled::readAfterInvertEnd(top, nx);
+    // The image reaches the end: the next value is read after it, or (cq-lonzp) through merges and updates after the loop
+    // (a later loop of the region carrying the register) a value that is.
+    SmallPtrSet<const Value *, 16> seenEnd;
+    std::function<bool(const Value *)> reachesEnd = [&](const Value *v) {
+      if (!seenEnd.insert(v).second)
+        return false;
+      if (rolled::readAfterInvertEnd(top, v))
+        return true;
+      return any_of(v->users(), [&](const User *u) {
+        auto *ui = dyn_cast<Instruction>(u);
+        return ui && !L.contains(ui) && (isa<PHINode>(ui) || isa<BinaryOperator>(ui)) && reachesEnd(ui);
+      });
+    };
+    ok &= reachesEnd(nx);
     if (ok)
       cands.push_back(std::move(c));
   }
@@ -930,6 +942,8 @@ void Unit::planRuleSix(Loop &L, Case c) {
            });
   };
   for (PHINode &p : header->phis()) {
+    if (reg3.count(&p))
+      continue;   // planRegionRegisters' register
     const bool reg = regionInit(p);
     // CR rule 6 (owner 2026-11-29, cq-zmsl2): in a classically bounded loop a register's chain, as a region register's, may
     // be read in its trip by what is uncomputed there; each update is then rule 6's in-place gate (fuseInPlaceUpdates).
@@ -1731,15 +1745,17 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
   viewMerges.clear();
   if (outermost && !inTrip && c == Case::ClassicalBound)
     planCarriedViews(L);
+  // cq-lonzp (rule 17): a region register's chain is planned as one first, so its final value stays the register's rail
+  // and a later loop of the region updates that rail in place too (rule 6's M2a chain would end on a rail of its own).
+  reg3.clear();
+  if (outermost && !inTrip && c == Case::ClassicalBound)
+    planRegionRegisters(L);
   // cq-h5uj: inside a K-loop trip the loop's final value is a value of that trip (the K-loop selects it into
   // its state and its mirror undoes the trip), never a register of the program: no rule 6 chain keeps it.
   if (outermost && !inTrip)
     planRuleSix(L, c);
-  reg3.clear();
   if (outermost && !inTrip && c == Case::ClassicalBoundQuantumExit)
     planRegionCase3(L);
-  if (outermost && !inTrip && c == Case::ClassicalBound)
-    planRegionRegisters(L);
   // Every loop but a case-3 one plans its merges, nested and in-trip ones included (as since 64b9db0d0).
   if (c != Case::ClassicalBoundQuantumExit)
     planRuleSixMerges(L);
