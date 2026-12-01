@@ -168,9 +168,46 @@ void lowerTripPhase(LoweringContext &ctx, CallInst &cqPhi) {
 // end: its condition is an atom of later predicates) is recomputed right after the end from its operands
 // (pure instructions only: arithmetic, comparisons, casts, selects, freeze). A value that cannot be
 // recomputed keeps its rail past the end, as before.
-bool recomputable(const Instruction *I) {
+// cq-xdp8z (CR rule 17: "A bus load is repeated like any pure instruction when no memory version change lies between
+// the begin and the repeat"): with `loads`, a non-volatile load and its address arithmetic (a GEP) are recomputed too.
+// A load of a constant global reads what no store produced (a store to it is UB), so it is repeated whatever lies between.
+bool recomputable(const Instruction *I, bool loads) {
+  if (auto *L = dyn_cast<LoadInst>(I)) {
+    auto *G = dyn_cast<GlobalVariable>(getUnderlyingObject(L->getPointerOperand()));
+    return !L->isVolatile() && (loads || (G && G->isConstant()));
+  }
   return isa<BinaryOperator>(I) || isa<CmpInst>(I) || isa<CastInst>(I) || isa<SelectInst>(I) || isa<FreezeInst>(I) ||
-         isa<UnaryOperator>(I);
+         isa<UnaryOperator>(I) || isa<GetElementPtrInst>(I);
+}
+
+// Rule 17 with rule 5: does a memory version change (or an effect entry) lie between the region's begin and `from` (the
+// end marker, or a flush point, itself included)? Walks back from `from` to the begin on every path; a nested region
+// passed on the way is crossed whole.
+bool versionChangeSinceBegin(LoweringContext &ctx, const Instruction &from) {
+  SmallPtrSet<const BasicBlock *, 16> seen;
+  SmallVector<std::pair<const Instruction *, unsigned>, 8> work{{&from, 0}};
+  while (!work.empty()) {
+    auto [start, depth] = work.pop_back_val();
+    bool atBegin = false;
+    for (const Instruction *I = start; I && !atBegin; I = I->getPrevNode()) {
+      if (auto *CB = dyn_cast<CallBase>(I)) {
+        calls::Class c = calls::classify(*CB, ctx.T, ctx.S);
+        if (c == calls::Class::InvertEnd && I != &from)
+          ++depth;
+        else if (c == calls::Class::InvertBegin)
+          atBegin = depth-- == 0;
+        else if (ctx.T.isEffectEntry(*CB, ctx.S))
+          return true;
+      }
+      if (bus::versionChange(ctx, *I))
+        return true;
+    }
+    if (!atBegin)
+      for (const BasicBlock *P : predecessors(start->getParent()))
+        if (seen.insert(P).second)
+          work.push_back({P->getTerminator(), depth});
+  }
+  return false;
 }
 
 // CR rule 17: `origEnd` is the region's end marker (at == nullptr: the cqrt_invert_end right before the builder) or a
@@ -193,6 +230,7 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
         origOf[o.v].push_back(orig);
   const Function &F = *origEnd.getFunction();
   PostDominatorTree PDT(const_cast<Function &>(F));
+  const bool loads = !versionChangeSinceBegin(ctx, origEnd);
   auto liveAfter = [&](const Value *V) {
     for (const User *u : V->users()) {
       auto *U = dyn_cast<Instruction>(u);
@@ -237,7 +275,7 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
       keepRails.insert(R);
       return;
     }
-    if (!recomputable(I)) {
+    if (!recomputable(I, loads)) {
       keepSet.insert(I);
       return;
     }
@@ -315,7 +353,7 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
       redo.insert(I);
       return;
     }
-    if (!recomputable(I))
+    if (!recomputable(I, loads))
       internalError("spine: a region-made rail a later reader needs that is no pure instruction", I);
     for (const Use &u : I->operands())
       need(u.get());
