@@ -857,6 +857,8 @@ struct Uncompute::Impl {
   // CR rule 17 (owner 2026-11-26): the number of rails at each open region's begin (invertStart moves on at a flush point).
   SmallVector<RailId, 2> invertBegin;
   RailId lastRegionStart = kNone;
+  // cq-xdp8z (CR rule 17): every cq_invert region opened so far, (begin, end) in the lowered code; end is null while open.
+  SmallVector<std::pair<Instruction *, Instruction *>, 4> regionSpans;
   // cq-i61ms: the first rail at or after g that is not released (rails.size() for none). A released rail is never pending
   // again, so the scans that look for pending rails (every flush scanned every rail of the function) skip the released
   // ones through this chain of forward links, shortened as it is walked.
@@ -2671,7 +2673,15 @@ struct Uncompute::Impl {
                 src.push_back(x);
         SmallVector<Instruction *, 8> own = anchors(g);
         llvm::erase_if(own, [&](Instruction *a) { return emitted.count(a); });   // readers' items: readerPast
-        auto hoist = [&](Instruction *e) { return hoistOffCycle(e); };
+        // cq-xdp8z (CR rule 17: no uncompute of a rail allocated before a region inside it): a gate inside a region g's
+        // definition precedes stands for the region's begin (the outermost such region's).
+        auto hoist = [&](Instruction *e) {
+          Instruction *h = hoistOffCycle(e);
+          for (auto [b, en] : regionSpans)
+            if (h && def && after(b, def) && (h == b || after(h, b)) && (!en || h == en || after(en, h)))
+              return hoistOffCycle(b);
+          return h;
+        };
         SmallVector<Instruction *, 4> gates;
         bool anyWrite = false;
         for (RailId x : src)
@@ -4985,6 +4995,7 @@ void Uncompute::openInvert(Instruction *begin, ArrayRef<Value *> *live) {
   I.invertFrozen.push_back(std::move(s));
   I.invertStart.push_back(RailId(I.rails.size()));
   I.invertBegin.push_back(RailId(I.rails.size()));
+  I.regionSpans.push_back({begin, nullptr});
 }
 
 void Uncompute::closeInvert(Instruction *end) {
@@ -4996,6 +5007,11 @@ void Uncompute::closeInvert(Instruction *end) {
   DenseMap<RailId, SmallPtrSet<Instruction *, 8>> s = I.invertFrozen.pop_back_val();
   I.lastRegionStart = I.invertStart.pop_back_val();
   I.invertBegin.pop_back();
+  for (auto &sp : reverse(I.regionSpans))
+    if (!sp.second) {
+      sp.second = end;
+      break;
+    }
   for (auto &[g, before] : s)
     if (I.pending(g) && any_of(I.anchors(g), [&](Instruction *x) { return !before.count(x); })) {
       if (!is_contained(I.rails[g].uses, end))

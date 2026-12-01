@@ -57,6 +57,7 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            "invert_mem.O1.ll": ["p_store_flush", "p_inplace_cell", "p_load_inside", "p_effect_flush"],
            "region_output.O1.ll": ["p_out"],
            "region_view.O1.ll": ["p_view"],   # cq-82krl
+           "region_load.O1.ll": ["rld_plain", "rld_store"],   # cq-xdp8z: a load read after the end is made again there
            "region_fwd.O1.ll": ["rf_fwd", "rf_call"],   # cq-osn64
            "region_inplace.O1.ll": ["rinp_sub", "rinp_old", "rinp_two", "rinp_tmpl", "rinp_meas", "rinp_arm", "rinp_qarm",
                                     "rinp_nest", "rinp_unc"],   # rule 17 registers (owner 2026-11-26)
