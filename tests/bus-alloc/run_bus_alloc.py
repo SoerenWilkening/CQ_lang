@@ -161,7 +161,7 @@ INPLACE_PRED = {
 }
 # Rule 9 (cq-eo3vg): entry -> (patterns that must occur, patterns that must not).
 LOADRELAX = {
-    "lr_all": ([r"(%\d+) = call i32 @cqrt_cell_i1\(i32 %\d+, i64 %\d+\)\n\s*%\d+ = call i32 @cq_template_xor_i1_hl\(i32 \1, "],
+    "lr_all": ([r"(%\d+) = call i32 @cqrt_cell_i1\(i32 %\d+, i64 %\d+\)\n\s*call void @cqrt_not_i1\(i32 \1\)"],
                [r"@cqrt_qram_load_"]),
     "lr_store": ([r"@cqrt_qram_load_i8_hl_controlled\(", r"@cqrt_qram_store_i8_hl_controlled\("],
                  [r"@cqrt_qram_load_i8_hl\("]),
