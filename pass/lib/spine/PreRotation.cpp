@@ -196,7 +196,8 @@ bool inCycle(const BasicBlock *b) {
 bool hoistable(LoweringContext &ctx, const Instruction &T, const Instruction *I, const Pred &tf,
                SmallVectorImpl<Instruction *> &order, SmallPtrSetImpl<const Instruction *> &seen, unsigned depth) {
   Shared &sh = shared(ctx);
-  if (sh.binds.count(I) || sh.hoisted.count(I) || sh.narrowSkipped.count(I) || sh.views.count(I))
+  if (sh.binds.count(I) || sh.hoisted.count(I) || sh.narrowSkipped.count(I) || sh.views.count(I) ||
+      sh.notSkipped.count(I))
     return true;
   if (I == &T || depth > 16 || I->getFunction() != T.getFunction())
     return false;

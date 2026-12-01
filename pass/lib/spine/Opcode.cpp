@@ -417,6 +417,8 @@ void lowerOpcode(LoweringContext &ctx, Instruction &I) {
   if (auto *bo = dyn_cast<BinaryOperator>(&I)) {
     if (spine::regionInPlace(ctx, *bo))
       return;   // rule 17: a register's in-place gate in a cq_invert region
+    if (spine::notView(ctx, *bo))
+      return;   // cq-1lj5r: read negated, inside an X bracket at each reader
     const char *op = binName(bo->getOpcode());
     if (!op)   // binName names every LLVM 19 binary opcode
       internalError("spine: a binary opcode binName does not name", &I);
@@ -518,6 +520,42 @@ void lowerOpcode(LoweringContext &ctx, Instruction &I) {
   // dispatch hands lowerOpcode only binary, unary, compare, cast, freeze and intrinsic instructions (every
   // other opcode has its own module there).
   internalError("spine: lowerOpcode of an instruction dispatch routes elsewhere", &I);
+}
+
+// cq-1lj5r (CR rule 8's X bracket, on a data read): `xor i1 x, true` with x a loaded quantum i1 or the trunc of one (a
+// C bool; rule 6 never updates a loaded value in place), whose every reader reads it once, does not read x and is one
+// template: an `and` or `or` or a select with it as one arm and a constant as the other (none read by a branch: that is
+// a rule 8 flag), or a merge of it with constants (pred's select). It gets no rail: each reader's template reads x's
+// rail inside not_i1 ... not_i1, and so does its undo.
+bool spine::notView(LoweringContext &ctx, BinaryOperator &I) {
+  auto *one = dyn_cast<ConstantInt>(I.getOperand(1));
+  const Value *x = I.getOperand(0);
+  if (I.getOpcode() != Instruction::Xor || !I.getType()->isIntegerTy(1) || !one || !one->isOne() ||
+      !isa<LoadInst>(isa<TruncInst>(x) ? cast<TruncInst>(x)->getOperand(0) : x) ||
+      I.use_empty() || !ctx.operand(x).handle)
+    return false;
+  for (const User *u : I.users()) {
+    auto *U = dyn_cast<Instruction>(u);
+    // A select, and or or read by a branch is a flag of rule 8 (core gates, or atoms of a predicate); a merge's rail is
+    // read as it is.
+    if (!U || is_contained(U->operands(), x) ||
+        (!isa<PHINode>(U) &&
+         any_of(U->users(), [](const User *w) { return isa<BranchInst>(w) || isa<SwitchInst>(w); })))
+      return false;
+    bool ok = false;
+    if (auto *P = dyn_cast<PHINode>(U))
+      ok = all_of(P->incoming_values(), [&](const Value *v) { return v == &I || isa<Constant>(v); });
+    else if (auto *s = dyn_cast<SelectInst>(U))
+      ok = s->getCondition() != &I && (s->getTrueValue() == &I) != (s->getFalseValue() == &I) &&
+           isa<Constant>(s->getTrueValue() == &I ? s->getFalseValue() : s->getTrueValue());
+    else if (auto *b = dyn_cast<BinaryOperator>(U))
+      ok = (b->getOpcode() == Instruction::And || b->getOpcode() == Instruction::Or) &&
+           (b->getOperand(0) == &I) != (b->getOperand(1) == &I);
+    if (!ok || !U->getType()->isIntegerTy(1))
+      return false;
+  }
+  shared(ctx).notSkipped.insert(&I);
+  return true;
 }
 
 // Rule 6 (cq-fufh): a rotation in place on y' = f(y, z), with f a bijection in y (add, sub, xor) and

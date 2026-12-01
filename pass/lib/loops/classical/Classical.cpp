@@ -2699,9 +2699,11 @@ std::vector<std::pair<const Value *, Operand>> Unit::lowerLoop(Loop &L, Case c, 
           internalError("loops-classical: a classical phi at a linearized join", &p);
         // Every arm names one rail (a register rotated in place on one arm, rule 10; 126): the merge is
         // that rail, no choice to make (the spine's state-prep merge).
-        Value *one = ctx.operand(p.getIncomingValue(0)).v;
+        // cq-1lj5r: a skipped negation is read by the merge alone.
+        bool bound = none_of(p.incoming_values(), [&](Value *v) { return spine::shared(ctx).notSkipped.count(v); });
+        Value *one = bound ? ctx.operand(p.getIncomingValue(0)).v : nullptr;
         bool code = p.getType()->isPointerTy();   // rule 3: an i64 integer
-        if (!p.getType()->isVectorTy() && !p.getType()->isAggregateType() && (!p.getType()->isPointerTy() || code) &&
+        if (bound && !p.getType()->isVectorTy() && !p.getType()->isAggregateType() && (!p.getType()->isPointerTy() || code) &&
             all_of(p.incoming_values(), [&](Value *v) { return ctx.operand(v).v == one; })) {
           ctx.bind(&p, asHandle(ctx.operand(p.getIncomingValue(0)), p.getType()));
           continue;

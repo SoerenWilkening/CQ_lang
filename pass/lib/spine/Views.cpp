@@ -222,7 +222,7 @@ const Value *narrowValue(Shared &sh, const Value *v, unsigned &bits) {
 
 void readingUses(Shared &sh, const Value *v, SmallVectorImpl<const Use *> &out) {
   for (const Use &U : v->uses()) {
-    if (sh.narrowSkipped.count(U.getUser()))
+    if (sh.narrowSkipped.count(U.getUser()) || sh.notSkipped.count(U.getUser()))
       readingUses(sh, U.getUser(), out);
     else
       out.push_back(&U);

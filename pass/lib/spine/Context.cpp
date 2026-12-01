@@ -194,6 +194,23 @@ Operand LoweringContext::operand(const Value *orig) {
       spec.to = RailType{Kind::Int, z->getType()->getIntegerBitWidth()};
       return Operand{emitTemplate(spec, {src}, orig), true};
     }
+    // cq-1lj5r: a skipped negation (Opcode.cpp notView). The reader being dispatched reads x's rail inside the X bracket
+    // its template puts around it; any other read is the xor template, made here.
+    if (sh.notSkipped.count(orig)) {
+      auto *I = cast<Instruction>(orig);
+      Operand src = operand(I->getOperand(0));
+      if (!src.handle)
+        return Operand{B().CreateNot(src.v), false};
+      if (sh.dispatching && is_contained(orig->users(), sh.dispatching)) {
+        sh.notPending.push_back({src.v, sh.dispatching, false});
+        return src;
+      }
+      abi::TemplateSpec spec;
+      spec.op = "xor";
+      spec.w = RailType{Kind::Int, 1};
+      spec.shape = "hl";
+      return Operand{emitTemplate(spec, {src, Operand{ConstantInt::getTrue(M.getContext()), false}}), true};
+    }
     if (isa<Argument>(orig) || isa<Instruction>(orig))
       internalError("spine: " + describe(orig) + " has no value in the new IR (not lowered yet)", orig);
     if (isa<InlineAsm>(orig))
@@ -329,12 +346,44 @@ Value *LoweringContext::emitTemplate(const abi::TemplateSpec &spec, ArrayRef<Ope
                     ops[i].v);
     args.push_back(ops[i].v);
   }
+  // cq-1lj5r: an operand the reader being lowered reads negated (a skipped `xor i1 x, true`): an X bracket on its rail.
+  spine::Shared &sh = *impl->sh;
+  SmallVector<Value *, 1> neg;
+  SmallVector<unsigned, 1> negAt;
+  for (spine::Shared::NotRead &p : sh.notPending) {
+    if (p.at != sh.dispatching || is_contained(neg, p.h))
+      continue;
+    unsigned n = 0;
+    for (unsigned i = 0; i < ops.size(); ++i)
+      if (ops[i].handle && ops[i].v == p.h) {
+        negAt.push_back(i);
+        ++n;
+      }
+    if (n == 0)
+      continue;
+    if (n != 1)
+      internalError("spine: a negated i1 rail read " + std::to_string(n) + " times by " + abi::name(spec, false) +
+                        " (cq-1lj5r)",
+                    p.at);
+    neg.push_back(p.h);
+  }
+  for (spine::Shared::NotRead &p : sh.notPending)
+    if (p.at == sh.dispatching && is_contained(neg, p.h))
+      p.used = true;
+  abi::CoreSpec x{abi::Core::NotI1, RailType{Kind::Int, 1}};
+  for (Value *h : neg)
+    emitCore(x, {h});
   CallInst *call = B().CreateCall(fc, args);
   for (size_t t = 0; t < impl->sh->gateLogs.size(); ++t)
     if (impl->sh->gateLogOpen[t])
       impl->sh->gateLogs[t].push_back(call);
+  for (Value *h : neg)
+    emitCore(x, {h});
   unc().recordTemplate(call, spec, ops);
+  for (Value *h : neg)
+    unc().noteBracket(call, h);
   spine::noteTemplate(*impl->sh, call, spec, ops, orig);
+  impl->sh->hist[call].neg = negAt;
   if (orig)
     spine::bindOperand(*this, orig, Operand{call, true});
   return call;
@@ -432,3 +481,17 @@ unsigned LoweringContext::K(const llvm::Function &F) const {
 }
 
 } // namespace cq
+
+namespace cq::spine {
+void lowerReader(Shared &sh, const Instruction &U, function_ref<void()> lower) {
+  const Instruction *was = sh.dispatching;
+  size_t base = sh.notPending.size();
+  sh.dispatching = &U;
+  lower();
+  sh.dispatching = was;
+  for (size_t i = base; i < sh.notPending.size(); ++i)
+    if (sh.notPending[i].at == &U && !sh.notPending[i].used)
+      internalError("spine: a negated i1 rail read by no template of its reader (cq-1lj5r)", &U);
+  sh.notPending.resize(base);
+}
+} // namespace cq::spine
