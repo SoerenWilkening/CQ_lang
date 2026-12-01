@@ -2351,10 +2351,18 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
     if (!reachesEnd(&I, 0))
       return false;   // an image that dies in the region: a value made in it
     // Rule 17's tail split (a begin in a quantum arm, its end after the join): the image merged after the end with the
-    // copy of the tail lowered outside the bracket, which is no gate on the register here.
+    // copy of the tail lowered outside the bracket, which is no gate on the register here. (cq-lonzp: a loop header after
+    // the end entered with the image, its other incomings on back edges, is no such merge: the loop carries the register.)
+    DominatorTree &DT = sh.dt(*I.getFunction());
+    auto carriedOn = [&](const PHINode *P) {
+      for (unsigned k = 0; k < P->getNumIncomingValues(); ++k)
+        if (P->getIncomingValue(k) != &I && !DT.dominates(P->getParent(), P->getIncomingBlock(k)))
+          return false;
+      return true;
+    };
     if (any_of(I.users(), [&](const User *u) {
           auto *P = dyn_cast<PHINode>(u);
-          return P && !after.count(P) && !all_of(P->incoming_values(), chainValue);
+          return P && !after.count(P) && !all_of(P->incoming_values(), chainValue) && !carriedOn(P);
         })) {
       noteUnbuilt("spine: rule 17: a register's update in a tail lowered under not f outside the region (the select "
                   "of an update there is owed); lowered out of place",
