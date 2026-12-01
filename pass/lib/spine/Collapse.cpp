@@ -322,8 +322,11 @@ Value *fromRecordIn(LoweringContext &ctx, const RailHist &r, size_t n) {
   auto args = [&](size_t k) {
     if (n != k)
       return false;
-    for (size_t i = 0; i < k; ++i)
+    for (size_t i = 0; i < k; ++i) {
       a.push_back(classicalOf(ctx, r.ops[i]));
+      if (is_contained(r.neg, i))   // cq-1lj5r: read inside an X bracket
+        a.back() = B.CreateNot(a.back());
+    }
     return true;
   };
   const std::string &op = s.op;
@@ -587,7 +590,7 @@ Value *recompute(LoweringContext &ctx, Value *h) {
   } else {
     const auto *oi = dyn_cast_or_null<Instruction>(r.orig);
     bool viaOrig = false;
-    if (oi && !isa<PHINode>(oi) && !oi->isTerminator()) {
+    if (oi && !isa<PHINode>(oi) && !oi->isTerminator() && r.neg.empty()) {
       auto b = sh.binds.find(oi);
       viaOrig = b != sh.binds.end() && b->second.size() == 1 && b->second.front().handle &&
                 b->second.front().v == h;

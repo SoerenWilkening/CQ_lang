@@ -90,6 +90,7 @@ struct RailHist {
   struct Write { abi::CoreSpec spec; llvm::SmallVector<llvm::Value *, 3> args; llvm::CallInst *call; };
   std::vector<Write> writes;
   bool opaque = false;
+  llvm::SmallVector<unsigned, 1> neg;   // cq-1lj5r: the ops the template reads negated (an X bracket around it)
 };
 
 // What every LoweringContext of one construct() run shares.
@@ -202,6 +203,13 @@ struct Shared {
   };
   llvm::MapVector<const llvm::Value *, View> views;   // insertion order, as binds
   llvm::DenseSet<const llvm::Value *> narrowSkipped;
+  // cq-1lj5r (Opcode.cpp notView): `xor i1 x, true` of a loaded x whose every reader is one template. It is not lowered
+  // and has no binding: the reader being dispatched (`dispatching`) gets x's rail from operand() (notPending: the rail
+  // and that reader), and its template reads it inside an X bracket (emitTemplate). Any other read is the xor template.
+  llvm::DenseSet<const llvm::Value *> notSkipped;
+  struct NotRead { llvm::Value *h; const llvm::Instruction *at; bool used; };
+  llvm::SmallVector<NotRead, 2> notPending;
+  const llvm::Instruction *dispatching = nullptr;   // the instruction or merged phi being lowered (Dispatch, lowerMerge)
   // cq-0umd (Views.cpp): rule 26 packed integers. A value bound field-wise as the fields of an ABI
   // coercion (159: struct { int, int } as one i64) maps here to its field boundaries in bits, low
   // bits first ({0, c1, ..., N}); its binding holds one Operand per field (a handle, or a classical
@@ -385,6 +393,11 @@ Operand atPhiEdge(Shared &, const llvm::Value *orig, Operand bound);
 // source, v itself for a view phi or a constant), or nullptr.
 bool viewMerge(LoweringContext &, llvm::PHINode &);
 bool lowerNarrow(LoweringContext &, llvm::Instruction &);
+// cq-1lj5r: is I an `xor i1 x, true` that is not lowered (Shared::notSkipped)? Records it when so.
+bool notView(LoweringContext &, llvm::BinaryOperator &I);
+// cq-1lj5r: runs lower with U as Shared::dispatching; every negated rail operand() handed U must have been read by a
+// template of U (internal error otherwise).
+void lowerReader(Shared &, const llvm::Instruction &U, llvm::function_ref<void()> lower);
 const llvm::Value *narrowValue(Shared &, const llvm::Value *v, unsigned &bits);
 bool narrowUse(LoweringContext &, const llvm::Use &, unsigned bits);
 // The uses that read v once skipped zexts are seen through (their users' uses instead).

@@ -710,7 +710,7 @@ void dispatch(LoweringContext &ctx, Instruction &I) {
                  !(marker && (calls::classify(*marker, ctx.T, ctx.S) == calls::Class::InvertBegin ||
                               calls::classify(*marker, ctx.T, ctx.S) == calls::Class::InvertEnd));
   RailId limit = segment ? ctx.unc().railCount() : 0;
-  dispatchOne(ctx, I);
+  lowerReader(shared(ctx), I, [&] { dispatchOne(ctx, I); });   // cq-1lj5r
   bus::inPlaceAfter(ctx, I);
   if (segment)
     if (Instruction *at = flushPointAt(bb, prev, B.GetInsertBlock(), B.GetInsertPoint(), tapeAt(ctx, &I)))

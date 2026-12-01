@@ -326,6 +326,8 @@ struct Uncompute::Impl {
   };
   std::vector<CallGroup> groups;
   DenseMap<const CallInst *, std::string> twinNames;
+  // cq-1lj5r: the i1 rails a template's forward reads negated, inside an X bracket (noteBracket).
+  DenseMap<const CallInst *, SmallVector<Value *, 1>> brackets;
   // Rule 5 Memory: the memory version changes of the new IR (noteVersionChange), in the order noted.
   SmallVector<Instruction *, 16> versions;
   // Rule 18: the original block a version change or a call was lowered from (noteSourceBlock). The arms of a quantum branch
@@ -2136,7 +2138,8 @@ struct Uncompute::Impl {
         if (!G)
           return false;
         StringRef n = G->getName();
-        if (n == "cqrt_push" || n == "cqrt_free" || n.ends_with("_unc"))
+        // cq-1lj5r: an X bracket (not_i1) changes no reader's choice; the gates inside it are readers of their own.
+        if (n == "cqrt_push" || n == "cqrt_free" || n.ends_with("_unc") || n == "cqrt_not_i1")
           continue;
         if (!n.starts_with("cq_template_"))
           return false;
@@ -2376,9 +2379,21 @@ struct Uncompute::Impl {
       for (auto it = recs.rbegin(); it != recs.rend(); ++it) {
         CallInst *fwd = records[*it].forward;
         switch (info[*it].kind) {
-        case RecKind::Template:
+        case RecKind::Template: {
+          // cq-1lj5r: the undo reads the same negated operands as its forward, inside the same X bracket.
+          auto br = brackets.find(fwd);
+          auto bracket = [&]() {
+            if (br == brackets.end())
+              return;
+            Module &M = *B.GetInsertBlock()->getModule();
+            for (Value *h : br->second)
+              track(B.CreateCall(abi::declare(M, abi::CoreSpec{abi::Core::NotI1, RailType{Kind::Int, 1}}), {h}));
+          };
+          bracket();
           trackLike(B.CreateCall(uncOf(fwd, true, B), argsOf(fwd, fwd)), fwd);
+          bracket();
           break;
+        }
         case RecKind::BusLoad: {
           CallInst *u = trackLike(B.CreateCall(uncOf(fwd, true, B), argsOf(fwd, fwd)), fwd);
           noteRelax(fwd, u, recs.size() == 1 && !overtakenAt(fwd, B.GetInsertBlock(), B.GetInsertPoint()) &&
@@ -4448,6 +4463,8 @@ void Uncompute::recordTableCall(CallInst *fwd, ArrayRef<Value *> outs, ArrayRef<
 
 void Uncompute::noteTwinName(CallInst *fwd, StringRef name) { impl->twinNames[fwd] = name.str(); }
 
+void Uncompute::noteBracket(CallInst *fwd, Value *h) { impl->brackets[fwd].push_back(h); }
+
 void Uncompute::noteLoadsBus(RailId r) {
   Impl::Rail &x = impl->rail(r, "noteLoadsBus");
   x.loadCall = true;
@@ -5592,6 +5609,31 @@ bool cellReadOnly(const Use &U, const SmallPtrSetImpl<CallInst *> &uncs) {
     return s->op == abi::Core::RzQAngle ||
            ((s->op == abi::Core::Ry || s->op == abi::Core::RyQAngle || s->op == abi::Core::Copy || s->op == abi::Core::Xorc) &&
             !otherCellTarget(s->op == abi::Core::Copy ? 2 : 1));
+  if (s->op == abi::Core::NotI1) {
+    // cq-1lj5r: one side of an X bracket around a template (or its undo) that reads the handle and no other cell or load
+    // copy (the cell is negated only while that template runs, and no other name of it is read meanwhile).
+    auto other = [&](const Instruction *x) {
+      auto *c = dyn_cast_or_null<CallInst>(x);
+      return c && c->getCalledFunction() == G && c->getArgOperand(0) == U.get() ? c : nullptr;
+    };
+    auto inside = [&](const Instruction *t) {
+      auto *c = dyn_cast_or_null<CallInst>(t);
+      bool tu = false;
+      if (!c || !c->getCalledFunction() || !abi::parseTemplate(c->getCalledFunction()->getName(), &tu) ||
+          !is_contained(c->args(), U.get()))
+        return false;
+      // Another handle that may name a cell (a cell, a load copy that may become one) could name this one.
+      for (const Value *a : c->args())
+        if (a != U.get())
+          if (auto *o = dyn_cast<CallInst>(a); o && o->getCalledFunction())
+            if (auto os = abi::parseCore(o->getCalledFunction()->getName());
+                os && (os->op == abi::Core::Cell || os->op == abi::Core::QramLoad))
+              return false;
+      return true;
+    };
+    const Instruction *nx = call->getNextNode(), *pv = call->getPrevNode();
+    return (nx && other(nx->getNextNode()) && inside(nx)) || (pv && other(pv->getPrevNode()) && inside(pv));
+  }
   switch (s->op) {
   case abi::Core::Free:
   case abi::Core::Push:

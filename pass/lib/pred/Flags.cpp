@@ -14,6 +14,7 @@
 //     operand of a record; its sub-flags and atoms are ordinary recorded rails read by IR users, and
 //     the scratch free, after the last bracket closes, is a noted use of each (cq-nogu).
 #include "PredInternal.h"
+#include "../spine/SpineInternal.h"
 
 #include "cq/Aggregates.h"
 #include "cq/Order.h"
@@ -2064,7 +2065,16 @@ Value *selectChainAt(LoweringContext &ctx, ArrayRef<std::pair<Pred, Operand>> ar
 }
 } // namespace
 
+Value *lowerMergeOf(LoweringContext &ctx, PHINode &phi);
+
+// cq-1lj5r: a merge reads a skipped negation inside the X bracket of its select template (spine::lowerReader).
 Value *lowerMerge(LoweringContext &ctx, PHINode &phi) {
+  Value *v = nullptr;
+  spine::lowerReader(spine::shared(ctx), phi, [&] { v = lowerMergeOf(ctx, phi); });
+  return v;
+}
+
+Value *lowerMergeOf(LoweringContext &ctx, PHINode &phi) {
   const PathStorage &I = storage(ctx.preds());
   const BasicBlock *bb = phi.getParent();
   if (I.F != bb->getParent())

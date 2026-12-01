@@ -50,6 +50,9 @@ public:
                                           llvm::ArrayRef<Operand> extra, bool loadsBus = false);
   // Rule 18, §1.4: fwd calls an own symbol; its twin is spelled `name` (the all-zero mask's _unc), not after the callee.
   void noteTwinName(llvm::CallInst *fwd, llvm::StringRef name);
+  // cq-1lj5r: the template fwd reads the i1 rail h negated: an X bracket (not_i1) on h around fwd, and the same around
+  // its undo.
+  void noteBracket(llvm::CallInst *fwd, llvm::Value *h);
   // Rules 19, 27: the results of a table clone call: its twin zeroes and frees them (the caller frees none), called once
   // after their last use. widths: each out's rail type (from the C result type), used where a kept result is copied
   // out before the twin (cq-j2r0j).
