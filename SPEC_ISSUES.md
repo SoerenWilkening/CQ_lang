@@ -45,3 +45,16 @@ Entry format:
   qubits 4647 -> 2456 (no rail pushed per trip); tests/bus-alloc probes/tables.c (tb_one, tb_two, tb_loop, tb_inv)
   §6-equal to the C program; 29, 188, 197 §6-equal to their references and C programs.
 - Bead: cq-xdp8z
+
+## CR rule 20 Host-resident: a select (or phi) of host-resident constant tables (owner decision 2026-12-02)
+- Rule: CR rule 20 Host-resident objects ("a load whose pointer operand is, through getelementptrs with untainted indices
+  only, a host-resident object stays the plain LLVM instruction"), rule 9.
+- Disagreement: `load (gep (select c, A, B), i...)` (or `load (select c, gep A i..., gep B i...)`) with A, B constant
+  globals of one type and classical indices reaches no host-resident object through a quantum select, so the text gives
+  `select_i64` of the addresses and a `qram_load` at that rail. The owner extends the clause: the load is
+  `select c, (load A[i...]), (load B[i...])`, rule 9's select of two host loads (one type: an index valid for one table
+  is valid for the other, so both loads are safe). The pass does this for a select; a phi of such pointers is not built.
+  CR text needed: the host-resident clause extended to "or a select or phi of such pointers whose objects have one type".
+- Evidence: an 8-item `rem -= x ? D1[i] : D0[i]` (unsigned char) 65 -> 46 t_ops, qubits 85 -> 36, as the hand-written
+  `d = D0[i]; d ^= x ? DX[i] : 0` form (46, 38); tests/bus-alloc probes/tables.c tb_sel §6-equal.
+- Bead: cq-810fs

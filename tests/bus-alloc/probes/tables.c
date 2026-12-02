@@ -1,7 +1,8 @@
-/* cq-xdp8z (SPEC_ISSUES: rule 20, constant tables): a load of a constant table at a quantum index below 2^k is
+/* cq-xdp8z, cq-810fs (SPEC_ISSUES: rule 20, constant tables): a load of a constant table at a quantum index below 2^k is
    the one-hot decode of the index's k bits (and_i1) and the entries XORed under its lines, no bus access; loads at one
    index in one block share the decode (tb_two); in a classically bounded loop the index register is cleaned per trip and
-   nothing of the lookup is pushed (tb_loop); inside a cq_invert region (tb_inv).
+   nothing of the lookup is pushed (tb_loop); inside a cq_invert region (tb_inv). tb_sel: a select of two tables at a
+   classical index is the select of their host loads (no address rail).
    Regenerate: clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -include CQ.h tables.c -o tables.O1.ll
    (LLVM 19.1.7). */
 #include <stdbool.h>
@@ -9,6 +10,8 @@ static const unsigned char W[8] = {0, 5, 16, 21, 16, 21, 32, 37};
 static const unsigned char P[8] = {0, 18, 27, 45, 20, 38, 47, 65};
 static const unsigned short WS[3][8] = {{0, 5, 16, 21, 16, 21, 32, 37}, {0, 3, 9, 12, 7, 10, 16, 19}, {0, 1, 2, 3, 4, 5, 6, 7}};
 static const unsigned short PS[3][8] = {{0, 18, 27, 45, 20, 38, 47, 65}, {0, 2, 4, 6, 8, 10, 12, 14}, {0, 9, 9, 18, 1, 10, 10, 19}};
+static const unsigned char D0[6] = {0, 0, 3, 9, 10, 246};
+static const unsigned char D1[6] = {5, 16, 16, 19, 30, 20};
 
 unsigned char tb_one(void) {
   bool x[3] = {0};
@@ -54,3 +57,14 @@ unsigned char tb_inv(void) {
   return (unsigned char)(cq_measure(x[0]) + cq_measure(x[1]) + cq_measure(x[2]) + cq_measure(r) + cq_measure(idx));
 }
 
+unsigned char tb_sel(void) {
+  bool x[6] = {0};
+  unsigned char rem = 200;
+  for (int i = 0; i < 6; i++) {
+    cq_theta(&x[i], 1.0 + 0.1 * i);
+    rem -= x[i] ? D1[i] : D0[i];
+  }
+  int s = 0;
+  for (int i = 0; i < 6; i++) s += cq_measure(x[i]);
+  return (unsigned char)(s + cq_measure(rem));
+}

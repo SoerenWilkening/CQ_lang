@@ -1321,6 +1321,56 @@ const GlobalVariable *constantTable(const Value *p) {
   return G && G->isConstant() && G->hasDefinitiveInitializer() ? G : nullptr;
 }
 
+// cq-810fs (SPEC_ISSUES: rule 20 host-resident, a select of such pointers): `load (gep (select c, A, B), i...)` or
+// `load (select c, (gep A, i...), (gep B, i...))`, A and B constant globals of one type, every index classical, is
+// `select c, (load A[i...]), (load B[i...])`, the same value: rule 9's select of two host loads. One type: an index
+// valid for one table is valid for the other, so both loads are safe to execute.
+bool selectOfTableLoads(Function &F, const cq::TaintInfo &T) {
+  bool changed = false;
+  for (Instruction &I : make_early_inc_range(instructions(F))) {
+    auto *L = dyn_cast<LoadInst>(&I);
+    if (!L || !L->isSimple())
+      continue;
+    // (A, B, the gep over them or nullptr) of the two shapes.
+    Value *p = L->getPointerOperand(), *a = nullptr, *b = nullptr;
+    auto *G = dyn_cast<GetElementPtrInst>(p);
+    auto *S = dyn_cast<SelectInst>(G ? G->getPointerOperand() : p);
+    if (!S)
+      continue;
+    a = S->getTrueValue();
+    b = S->getFalseValue();
+    if (!G) {
+      auto *ga = dyn_cast<GetElementPtrInst>(a), *gb = dyn_cast<GetElementPtrInst>(b);
+      if (ga && gb && ga->getSourceElementType() == gb->getSourceElementType() && ga->isInBounds() == gb->isInBounds() &&
+          std::equal(ga->idx_begin(), ga->idx_end(), gb->idx_begin(), gb->idx_end())) {
+        G = ga;
+        a = ga->getPointerOperand();
+        b = gb->getPointerOperand();
+      }
+    }
+    const GlobalVariable *A = constantTable(a), *B = constantTable(b);
+    if (!A || !B || A->getValueType() != B->getValueType() || !quantumIn(T, F, S->getCondition()) ||
+        (G && any_of(G->indices(), [&](const Use &u) { return quantumIn(T, F, u.get()); })))
+      continue;
+    IRBuilder<> Bld(L);
+    auto load = [&](Value *base) {
+      Value *q = G ? Bld.CreateGEP(G->getSourceElementType(), base, SmallVector<Value *, 4>(G->indices()), "",
+                                   G->isInBounds())
+                   : base;
+      LoadInst *n = Bld.CreateAlignedLoad(L->getType(), q, L->getAlign());
+      n->copyMetadata(*L);
+      return n;
+    };
+    Value *r = Bld.CreateSelect(S->getCondition(), load(a), load(b));
+    r->takeName(L);
+    L->replaceAllUsesWith(r);
+    L->eraseFromParent();
+    RecursivelyDeleteTriviallyDeadInstructions(p);   // the old address: no rail for it
+    changed = true;
+  }
+  return changed;
+}
+
 // Is every value v takes, unsigned, below 2^k? Through zext, or, xor, select, lshr, `and` with a mask and phis; a phi met
 // again on its own cycle is assumed so (induction over the trips: every incoming is checked under that assumption).
 bool belowPow2(const Value *v, unsigned k, SmallPtrSetImpl<const PHINode *> &assumed) {
@@ -1904,12 +1954,13 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
           Tainted.push_back(&F);
     }
 
-    // 1b'. Rule 20, constant tables (cq-xdp8z): a table load at a quantum index is the unary-iteration lookup. It reads the
-    // taint, so the taint is recomputed after.
+    // 1b'. Rule 20, constant tables (cq-810fs, cq-xdp8z): a load of a select of two tables is the select of their loads,
+    // then a table load at a quantum index the unary-iteration lookup. Both read the taint, so it is recomputed after.
     {
       bool tables = false;
       for (Function *F : Tainted) {
-        if (!unaryTableLoads(*F, T))
+        bool sel = selectOfTableLoads(*F, T);
+        if (!(unaryTableLoads(*F, T) | sel))
           continue;
         trace("constant table loads: changed @" + F->getName());
         tables = true;
