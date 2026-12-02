@@ -224,7 +224,12 @@ int main() {
     const cq::Specialization *U = T.calleeSpecialization(*cast<CallBase>(named(B, "u")), *S);
     // An untainted callee is an ordinary call of the original (no specialization).
     CHECK(!U, "@meas3: @use called with the measured register is not a quantum clone");
-    CHECK(!T.isTainted(*M->getFunction("use")), "@use: called only with classical actuals");
+    // @use's own symbol stays as it is. It has clones all the same: @meas3's table clone (§1.4, rule 19, 10eff1fce)
+    // calls it with a rail, so isTainted(@use) holds.
+    bool ownLowered = false;
+    for (const cq::Specialization &s : T.specializations())
+      ownLowered = ownLowered || (s.F == M->getFunction("use") && s.isEntry());
+    CHECK(!ownLowered, "@use: its own symbol is called only with classical actuals");
   }
 
   Function &P = *M->getFunction("partial");
