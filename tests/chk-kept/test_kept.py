@@ -54,8 +54,10 @@ def dropped_twin_struct(text):
     text = fn_re("__cq_q_scaled_10_unc").sub("", text)
     def edit(body):
         while True:
-            m = re.search(r"  call void @__cq_q_scaled_10_unc\(i32 (%\d+), i32 (%\d+),[^\n]*\n", body)
+            # the call keeps the clone's calling convention (CR §1.4: `fastcc` stays)
+            m = re.search(r"  call (?:fastcc )?void @__cq_q_scaled_10_unc\(i32 (%\d+), i32 (%\d+),[^\n]*\n", body)
             if not m:
+                assert "@__cq_q_scaled_10_unc(" not in body, "mutant pattern did not apply"
                 return body
             body = body.replace(m.group(0), "")
             body = body.replace(f"  call void @cqrt_free(i32 {m.group(1)})\n", "")
@@ -176,7 +178,7 @@ def lost_twin(fn, twin, text):
 
 GOOD = [(SRC / "q1", "q1"), (SRC / "q1c", "q1c"), (SRC / "q3", "q3"), (SRC / "q4", "q4b"), (SRC / "q4", "q4c"), (SRC / "q5", "q5"), (SRC / "q6", "q6"),
         (SRC / "q7", "q7"), (SRC / "q8", "q8"), (SRC / "q9", "q9"), (SRC / "q10", "q10"), (SRC / "q11", "q11"),
-        (SRC / "p3", "p3"), (SRC / "p4", "p4"), (SRC / "p5", "p5"), (SRC / "p6", "p6"),
+        (SRC / "q12", "q12"), (SRC / "p3", "p3"), (SRC / "p4", "p4"), (SRC / "p5", "p5"), (SRC / "p6", "p6"),
         (CALLS / "table_twin_measure", "e_rail"), (CALLS / "twin_rot_in_loop", "r3")]
 MUTANTS = [
     ("rule18_dropped_twin_struct", CALLS / "partial_flags", "sc_measure", dropped_twin_struct),
@@ -186,8 +188,9 @@ MUTANTS = [
     # _t_unc, which only a classical pointer reaches (rule 19): q1c
     ("t14_empty_twin_ptr", SRC / "q1", "q1", lambda t: empty_twin("__cq_q_inc_1_t_ctl_unc", t)),
     ("t14_empty_twin_classical_ptr", SRC / "q1c", "q1c", lambda t: empty_twin("__cq_q_inc_1_t_unc", t)),
-    # a classical-path measurement leaves the twin (Q3, rulings3 E): this `_t` is off the no-twin list
-    ("t14_empty_twin_classical_measure", CALLS / "table_twin_measure", "e_cl", lambda t: empty_twin("__cq_q_g_11_t_unc", t)),
+    # a classical-path measurement leaves the twin (Q3, rulings3 E): this `_t` is off the no-twin list. q12's g measures
+    # v + w; table_twin_measure's e_cl measures a formal, a kept copy with no twin since 0e21ddd22 (CQ_spec 96c7bc5)
+    ("t14_empty_twin_classical_measure", SRC / "q12", "q12", lambda t: empty_twin("__cq_q_g_11_t_unc", t)),
     ("rule19_second_copy", SRC / "q3", "q3", second_copy),
     # rule 18, cq-xbpw6: the C program overtakes no call here, the store is in the other arm, though it is emitted before the twin
     ("rule18_lost_twin_other_arm", CALLS / "twin_other_arm_store", "other_arm",
