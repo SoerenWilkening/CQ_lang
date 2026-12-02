@@ -383,11 +383,15 @@ void inv_q(int x0, double t) { int x = x0; cq_invert_begin(); cq_theta(&x, t); c
         self.assertEqual(rr.rotations[0], {"ev": "site", "fn": "loop_q", "site": 0, "kind": "theta",
                                            "angle": HALF, "reg": hex(4), "pre": hex(4),
                                            "nmeas": 0})   # nmeas: cq-459d
-        self.assertEqual(rr.measured, [{"h": None, "w": "i32", "v": "0x2"}])
+        # each C measurement names its site "fn:ordinal" (rulings Q3 part 2, 306c16039)
+        self.assertEqual(rr.measured, [{"h": None, "w": "i32", "v": "0x2", "cs": "loop_q:2"}])
         self.assertEqual(_no_mem(rr.outputs), {"ret": [{"call": 0, "fn": "loop_q", "v": {"w": "i32", "v": "0x2"}}],
                                                "end": "ret",
                                                "loops": [{"loop": "loop_q:%6", "act": 0, "n": 2, "capped": False}],
                                                "stdout": "", "effects": [],
+                                               # rulings Q2 / cq-dbtpi (c5f7dc7eb, bf23a0f66): the host calls given
+                                               # a QUANTUM object, the host calls whose result was read
+                                               "q2": [], "hsread": [],
                                                "entered": ["loop_q"]})   # the functions this input enters
         self.assertEqual(rr.violations, [])
         self.assertIsNone(rr.kept)
@@ -527,7 +531,7 @@ int spin_q(unsigned x0, double t, unsigned c) { unsigned x = x0; cq_theta(&x, t)
             timeout_ms=5000, tripcap=100000)
         self.assertEqual([(r.outcome, r.failed) for r in rs],
                          [("noreturn:abort", False), ("ret", False), ("noreturn:llvm.trap", False),
-                          ("raise:6", False), ("", True), ("ret", False)])
+                          ("ret", False), ("", True), ("ret", False)])   # raise with no handler: the effect entry, it returns (cq-njo63)
         # a classical loop is never cut at K: it runs to the end (here, to the trip cap)
         self.assertIn("nonterminating", rs[4].reason)
         self.assertEqual(rs[5].loops, [])
@@ -540,8 +544,9 @@ int spin_q(unsigned x0, double t, unsigned c) { unsigned x = x0; cq_theta(&x, t)
         self.assertIn("nonterminating", rr.violations[0]["msg"])
         self.assertEqual(rr.outputs["ret"], [])
         rr = oracle.run_sample(o1, sp, {"call": 0, "args": [i32(2), HALF, i32(2)]})
+        # exit_status: minus the signal of an abort (8a2207256, d34793c45 cq-yd85w); q2, hsread: rulings Q2 / cq-dbtpi
         self.assertEqual(_no_mem(rr.outputs), {"ret": [], "end": "noreturn:abort", "loops": [], "stdout": "", "effects": [],
-                                                 "entered": ["abort_q"]})
+                                                 "q2": [], "hsread": [], "exit_status": -6, "entered": ["abort_q"]})
         self.assertEqual(rr.violations, [])
 
     def test_no_wall_clock_outcome(self):
@@ -898,7 +903,9 @@ class Cutoff(unittest.TestCase):
         ev = oracle.trace_sample(self.o1, self.sp, {"call": 0, "args": [i32(32), HALF, HALF]})
         # the trace also holds the `enter` of the called function (compare._meas_extra): the sites are what is compared
         self.assertEqual([e["ev"] for e in ev if e["ev"] == "enter"], ["enter"])
-        self.assertEqual([e["kind"] for e in ev if e["ev"] != "enter"], ["theta"] + ["phi"] * 4)
+        self.assertEqual([e["kind"] for e in ev if e["ev"] == "site"], ["theta"] + ["phi"] * 4)
+        # each cq_phi reached with a quantum predicate in scope is marked phq before its site (cq-xidq, 963f6de73)
+        self.assertEqual([e["ev"] for e in ev if e["ev"] not in ("enter", "site")], ["phq"] * 4)
 
     def test_nonterminating_capped(self):
         for x in (0, 2, 6):
@@ -1010,12 +1017,13 @@ int out_q(int x, int k) {
         smp = [{"call": 0, "args": [i32(x), i32(3)]} for x in (1, 5, 7, 8, 2)]
         runs = oracle.run_samples(o1, sp, smp)
         self.assertEqual([r.stdout for r in runs], ["x=1\n", "x=5\n", "x=7\n", "x=8\n", "x=2\n"])
-        # rulings Q8: remove is the stand-in: its pointer and the string it reads; raise is real
+        # rulings Q8: remove is the stand-in: its pointer and the string it reads; raise with no registered handler is the
+        # effect entry raise and returns (cq-njo63), so x == 7 runs on to its return
         rm = ("remove", "/nonexistent/cq_e4jk")
         short = lambda r: [(e["name"], e["args"][0]["cap"]) if e["name"] == "remove" else (e["name"], e["args"]) for e in r.effects]
         self.assertEqual([short(r) for r in runs],
                          [[], [rm], [rm, ("raise", [{"w": "i32", "v": "0x6"}])], [rm], []])
-        self.assertEqual([r.outcome for r in runs], ["ret", "ret", "raise:6", "noreturn:abort", "ret"])
+        self.assertEqual([r.outcome for r in runs], ["ret", "ret", "ret", "noreturn:abort", "ret"])
         for r in runs:
             self.assertFalse(any(e["ev"] in ("stdout", "effect") for e in r.events), r.events)
         rr = oracle.run_result(runs[1], sp, o1)
@@ -1336,7 +1344,9 @@ int fs3b(int q0, double th, unsigned i, unsigned j, unsigned k) {
             (S(3, i32(5), HALF), 2, 0),             # (signed char)x leaves x's high bits unmeasured
             (S(4, i32(5), HALF), 1, 1),             # (long)x is x
             (S(5, i32(5), HALF, i32(2), i32(3)), 1, 0),   # sum3's result: the variadic x
-            (S(6, i32(5), HALF, i32(0)), 1, 1),     # cq-q5sl: s is t at zero trips
+            # s is a carried rail's header phi, a rail in every trip, also at zero trips (CR rule 14; a0434bd35, owner
+            # 2026-11-15 cq-amtcn): no longer t's re-read (cq-q5sl)
+            (S(6, i32(5), HALF, i32(0)), 2, 0),
             (S(6, i32(5), HALF, i32(1)), 2, 0),
             (S(7, i32(5), HALF, i32(0), i32(1), i32(2)), 1, 1),   # b[j] is x: either order (mem-n3 s3/s3b)
             (S(8, i32(5), HALF, i32(0), i32(1), i32(2)), 1, 1),
