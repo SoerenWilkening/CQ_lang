@@ -837,6 +837,55 @@ bool fieldConsumer(LoweringContext &ctx, const Use &U, bool orRooted) {
   return false;
 }
 
+// The bits of w that may be non-zero (nz) and the bits a rail holds (q), as segsOf fields w (no gate emitted).
+void bitsOf(LoweringContext &ctx, const Value *w, APInt &nz, APInt &q, unsigned depth = 0) {
+  unsigned N = widthOf(w);
+  nz = q = APInt::getZero(N);
+  if (auto *c = dyn_cast<ConstantInt>(w)) {
+    if (!c->isZero())
+      nz.setAllBits();
+    return;
+  }
+  Shared &sh = shared(ctx);
+  if (fieldwise(ctx, w)) {
+    const SmallVector<unsigned, 4> &cuts = sh.packs.find(w)->second;
+    const SmallVector<Operand, 4> &ops = sh.binds.find(w)->second;
+    for (unsigned k = 0; k + 1 < cuts.size(); ++k)
+      if (Seg t{cuts[k], cuts[k + 1], ops[k]}; !t.zero()) {
+        nz.setBits(t.lo, t.hi);
+        if (t.op.handle)
+          q.setBits(t.lo, t.hi);
+      }
+    return;
+  }
+  const APInt *C;
+  const Value *x, *y;
+  bool structure = intZext(w) || match(w, m_Shl(m_Value(), m_APInt(C))) || match(w, m_DisjointOr(m_Value(), m_Value()));
+  // A rail lowered whole, or one not lowered yet that no packing could make (a packing not lowered yet: its structure).
+  if (isQ(ctx, w) && (sh.binds.count(w) || !structure || depth >= 16)) {
+    nz.setAllBits();
+    q.setAllBits();
+    return;
+  }
+  if (depth < 16 && intZext(w)) {
+    nz.setLowBits(widthOf(intZext(w)->getOperand(0)));
+    if (isQ(ctx, intZext(w)->getOperand(0)))
+      q = nz;
+  } else if (depth < 16 && match(w, m_Shl(m_Value(x), m_APInt(C))) && C->ult(N)) {
+    bitsOf(ctx, x, nz, q, depth + 1);
+    nz <<= *C;
+    q <<= *C;
+  } else if (depth < 16 && match(w, m_DisjointOr(m_Value(x), m_Value(y)))) {
+    APInt nb, qb;
+    bitsOf(ctx, x, nz, q, depth + 1);
+    bitsOf(ctx, y, nb, qb, depth + 1);
+    nz |= nb;
+    q |= qb;
+  } else {
+    nz.setAllBits();
+  }
+}
+
 // Does the quantum integer instruction I pack fields (it is not lowered as a template)? An or
 // disjoint whose every use is a packing or-disjoint, a field consumer, or an unpacking read (a trunc,
 // an lshr by a constant); a zext or a shl by a constant whose every use is a packing shl / or
@@ -857,6 +906,22 @@ bool packs(LoweringContext &ctx, const Instruction &I, unsigned depth = 0) {
     return false;
   if (I.use_empty())
     return false;
+  // cq-88mxy: fields only where no quantum field is cut or overlapped (159, 166: the coercion's whole fields). A shl that
+  // shifts rail bits out, or an or whose rail bits meet the other side's non-zero bits, would cut a rail into pieces at
+  // widths the module has none of (x0 | x1 << 1 | x2 << 2 at i7, i6, i2): it is rule 4's template at the value's width.
+  if (isShl) {
+    APInt nz, q;
+    bitsOf(ctx, I.getOperand(0), nz, q);
+    if (q.countLeadingZeros() < C->getZExtValue())
+      return false;
+  }
+  if (isOr) {
+    APInt na, qa, nb, qb;
+    bitsOf(ctx, I.getOperand(0), na, qa);
+    bitsOf(ctx, I.getOperand(1), nb, qb);
+    if (qa.intersects(nb) || qb.intersects(na))
+      return false;
+  }
   for (const Use &U : I.uses()) {
     auto *u = dyn_cast<Instruction>(U.getUser());
     if (!u)
