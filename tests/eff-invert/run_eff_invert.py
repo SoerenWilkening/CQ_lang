@@ -80,7 +80,7 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            # ranges, as written: an oracle-side violation)
            "invert_cell_pair.O1.ll": ["icp_two"],
            "region_loop.O1.ll": ["rl_grover", "rl_acc", "rl_carried", "rl_cross", "rk_acc", "rc3_acc", "rk_grover"],   # M2b: rk_* (K-loop), rc3_acc (case 3)
-           "region_loops.O1.ll": ["rls_two", "rls_three"],   # cq-lonzp: several rolled loops in one region
+           "region_loops.O1.ll": ["rls_two", "rls_three", "rls_phase"],   # cq-lonzp, cq-lrn88: several rolled loops in one region
            "region_lineloop.O1.ll": ["rll_line"],   # cq-xdp8z: a straight-line update whose image a region loop carries
            "region_template_register.O1.ll": ["rtr_xor", "rlc_lut"],   # cq-1474g, cq-xdp8z (lut3_8_iter)
            "region_lut_form.O1.ll": ["rlf_form"],   # cq-xdp8z: a form's value read after the end is loaded again
