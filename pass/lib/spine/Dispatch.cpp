@@ -275,6 +275,8 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
       keepRails.insert(R);
       return;
     }
+    if (bus::reloadChainValue(ctx, *I, false))
+      return;   // cq-xdp8z: a chain value its cell holds is loaded again after the end, its rail made in the region is not kept
     if (!recomputable(I, loads)) {
       keepSet.insert(I);
       return;
@@ -349,7 +351,7 @@ void closeRegionRails(LoweringContext &ctx, const Instruction &origEnd, Instruct
     auto *I = const_cast<Instruction *>(dyn_cast<Instruction>(V));
     if (!I || !gone.count(I) || redo.count(I))
       return;
-    if (wideView(I)) {
+    if (wideView(I) || bus::reloadChainValue(ctx, *I, false)) {
       redo.insert(I);
       return;
     }

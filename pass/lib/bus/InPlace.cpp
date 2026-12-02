@@ -879,6 +879,8 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
       // The reader runs again only after x is made again: x is the cell only up to its reader.
       if (cycleAvoiding(at->getParent(), x->getParent()))
         return false;
+      if (ui != &S && !chain.count(ui))
+        continue;   // cq-xdp8z: it reads the load taken at the first other reader, the cell need hold x only up to there
       SmallVector<const Instruction *, 4> between;
       scanBetween(*x, *at, [&](const Instruction &I) { return &I != ui && change(I, q, x); }, between);
       if (!between.empty())
@@ -888,6 +890,10 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
       for (const User *u : x->users())
         if (u != &S && u != first && !chain.count(u) && !DT.dominates(first, cast<Instruction>(u)))
           return false;
+      SmallVector<const Instruction *, 4> between;
+      scanBetween(*x, *first, [&](const Instruction &I) { return &I != first && change(I, q, x); }, between);
+      if (!between.empty())
+        return false;
       loads.push_back({first, x});
     }
     // Every path from x reaches a reader of x (a load leaves the cell as it was).
@@ -1770,13 +1776,14 @@ void bindCellLoad(LoweringContext &ctx, const Instruction *x, const Value *q) {
 
 // -------------------------------------------------------------------------------------------------------------------
 
-bool reloadChainValue(LoweringContext &ctx, const Instruction &x) {
+bool reloadChainValue(LoweringContext &ctx, const Instruction &x, bool bind) {
   if (x.getFunction() != ctx.S.F)
     return false;
   for (auto &[r, xs] : plan(ctx).loadAt)
     for (auto &[y, q] : xs)
       if (y == &x) {
-        bindCellLoad(ctx, y, q);
+        if (bind)
+          bindCellLoad(ctx, y, q);
         return true;
       }
   return false;
