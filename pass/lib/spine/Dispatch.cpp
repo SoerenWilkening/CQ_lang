@@ -414,6 +414,9 @@ void lowerCall(LoweringContext &ctx, CallBase &CB) {
       if (ctx.currentFlag())
         shared(ctx).statePreps.insert(CI);
       rot::lowerQuantumAngleTheta(ctx, *CI, ctx.currentFlag());          // rules 11, 15
+    } else if (!uncontrolled && !shared(ctx).tripFlag) {
+      shared(ctx).statePreps.insert(CI);                                  // a merge of it: cq-gtcn
+      rot::lowerControlledTheta(ctx, *CI, nullptr);                       // rule 10; rule 8's bracket (cq-810fs)
     } else if (Value *flag = ctx.currentFlag()) {
       shared(ctx).statePreps.insert(CI);                                  // a merge of it: cq-gtcn
       rot::lowerControlledTheta(ctx, *CI, flag);                          // rule 10

@@ -2340,6 +2340,11 @@ void lowerBranch(LoweringContext &ctx, BranchInst &br) {
 }
 
 Value *PathPredicates::negatedAtomRail(LoweringContext &ctx, const Pred &q) {
+  {
+    JoinRepair R(ctx);   // cq-2p1p: an atom minted in a classical arm that does not reach here has no rail here
+    if (!R.nodeReachesHere(nodeOf(q)))
+      return nullptr;
+  }
   std::shared_ptr<Oracle> O = taintOracle(ctx.T, ctx.S);
   if (auto g = negatedAtom(nodeOf(q), quantumLikeFn(ctx, O))) {
     CtxSink sink(ctx);

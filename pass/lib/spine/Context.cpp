@@ -211,6 +211,19 @@ Operand LoweringContext::operand(const Value *orig) {
       spec.shape = "hl";
       return Operand{emitTemplate(spec, {src, Operand{ConstantInt::getTrue(M.getContext()), false}}), true};
     }
+    // cq-810fs: a skipped bit piece (an and / lshr by a constant whose users are one-bit tests, Opcode.cpp) read as a
+    // value (rule 2's classical recomputation of a measured condition): its template or classical op, made here once.
+    if (auto *P = dyn_cast<BinaryOperator>(orig); P && sh.narrowSkipped.count(P)) {
+      Operand src = operand(P->getOperand(0));
+      auto *c = cast<ConstantInt>(P->getOperand(1));
+      if (!src.handle)
+        return Operand{B().CreateBinOp(P->getOpcode(), src.v, c), false};
+      abi::TemplateSpec spec;
+      spec.op = P->getOpcode() == Instruction::And ? "and" : "lshr";
+      spec.w = RailType{Kind::Int, P->getType()->getIntegerBitWidth()};
+      spec.shape = "hl";
+      return Operand{emitTemplate(spec, {src, Operand{c, false}}, orig), true};
+    }
     if (isa<Argument>(orig) || isa<Instruction>(orig))
       internalError("spine: " + describe(orig) + " has no value in the new IR (not lowered yet)", orig);
     if (isa<InlineAsm>(orig))

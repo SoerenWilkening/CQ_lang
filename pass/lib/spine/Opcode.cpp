@@ -27,8 +27,10 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/PatternMatch.h"
 
 using namespace llvm;
+using namespace llvm::PatternMatch;
 
 namespace cq {
 
@@ -408,15 +410,129 @@ void lowerIntrinsic(LoweringContext &ctx, IntrinsicInst &II) {
 }
 
 
+// cq-810fs: a test of one bit of an integer register. The ABI has no handle for one qubit of a rail, so the bit is
+// read into a fresh i1 rail by the cheapest templates the backend builds as wires plus one CX per quantum bit
+// (BACKEND_ABI §2.3, §2.6, constant-amount forms): trunc for bit 0; lshr_hl by b then trunc when at most 3 bits are
+// shifted down; else and_hl with 2^b first, which leaves one quantum bit to shift. Never a compare's carry chain.
+// The tests: icmp slt x, 0 and icmp sgt x, -1 (the sign bit), icmp eq/ne (and x, 2^b), 0, trunc (lshr x, b) to i1.
+// The and / lshr of the last two is a bit piece: every user is such a test in its block, and it emits nothing
+// (Shared::narrowSkipped, so readingUses sees its tests as readers of x).
+struct BitTest {
+  const Value *x;
+  unsigned b;
+  bool neg;   // the test is NOT bit b
+};
+
+// The bit an and / lshr picks for its user U when U tests it (no check that the piece is one).
+std::optional<BitTest> pieceTest(const Instruction &P, const User *U) {
+  if (P.getOpcode() != Instruction::And && P.getOpcode() != Instruction::LShr)
+    return std::nullopt;
+  auto *c = dyn_cast<ConstantInt>(P.getOperand(1));
+  unsigned W = P.getType()->isIntegerTy() ? P.getType()->getIntegerBitWidth() : 0;
+  if (!c || W < 2 || U->getOperand(0) != &P)
+    return std::nullopt;
+  if (P.getOpcode() == Instruction::And && c->getValue().isPowerOf2())
+    if (auto *cmp = dyn_cast<ICmpInst>(U); cmp && cmp->isEquality() && match(cmp->getOperand(1), m_Zero()))
+      return BitTest{P.getOperand(0), c->getValue().logBase2(), cmp->getPredicate() == CmpInst::ICMP_EQ};
+  if (P.getOpcode() == Instruction::LShr && c->getValue().ult(W) && isa<TruncInst>(U) &&
+      U->getType()->isIntegerTy(1))
+    return BitTest{P.getOperand(0), (unsigned)c->getZExtValue(), false};
+  return std::nullopt;
+}
+
+bool bitPiece(const Instruction &P) {
+  if (P.use_empty())
+    return false;
+  for (const User *U : P.users())
+    if (cast<Instruction>(U)->getParent() != P.getParent() || !pieceTest(P, U))
+      return false;
+  return true;
+}
+
+std::optional<BitTest> bitTest(const Instruction &I) {
+  if (auto *cmp = dyn_cast<ICmpInst>(&I)) {
+    unsigned W = cmp->getOperand(0)->getType()->isIntegerTy() ? cmp->getOperand(0)->getType()->getIntegerBitWidth() : 0;
+    if (W < 2)
+      return std::nullopt;
+    if (cmp->getPredicate() == CmpInst::ICMP_SLT && match(cmp->getOperand(1), m_Zero()))
+      return BitTest{cmp->getOperand(0), W - 1, false};
+    if (cmp->getPredicate() == CmpInst::ICMP_SGT && match(cmp->getOperand(1), m_AllOnes()))
+      return BitTest{cmp->getOperand(0), W - 1, true};
+  }
+  if (isa<ICmpInst>(I) || isa<TruncInst>(I))
+    if (auto *P = dyn_cast<Instruction>(I.getOperand(0)); P && bitPiece(*P))
+      return pieceTest(*P, &I);
+  return std::nullopt;
+}
+
+// Lowers I when it is a bit test of a rail (or a bit piece) and returns true; false leaves I to lowerOpcode.
+bool lowerBitTest(LoweringContext &ctx, Instruction &I) {
+  spine::Shared &sh = spine::shared(ctx);
+  if ((I.getOpcode() == Instruction::And || I.getOpcode() == Instruction::LShr) && bitPiece(I)) {
+    sh.narrowSkipped.insert(&I);
+    return true;
+  }
+  std::optional<BitTest> t = bitTest(I);
+  if (!t)
+    return false;
+  bool piece = !isa<ICmpInst>(I) || !cast<ICmpInst>(I).isSigned();
+  if (piece && !sh.narrowSkipped.count(I.getOperand(0)))
+    return false;   // the piece was lowered as a template already: read it as it is
+  Operand x = ctx.operand(t->x);
+  unsigned W = t->x->getType()->getIntegerBitWidth();
+  IRBuilder<> &B = ctx.B();
+  if (!x.handle) {
+    if (!piece)
+      return false;   // rule 2 collapse: the classical compare
+    Value *v = B.CreateTrunc(B.CreateLShr(x.v, t->b), B.getInt1Ty());
+    spine::bindOperand(ctx, &I, Operand{t->neg ? B.CreateNot(v) : v, false});
+    return true;
+  }
+  RailType w{Kind::Int, W};
+  auto lit = [&](const APInt &v) { return Operand{ConstantInt::get(t->x->getType(), v), false}; };
+  if (t->b && W - t->b > 3) {
+    abi::TemplateSpec a;
+    a.op = "and";
+    a.w = w;
+    a.shape = "hl";
+    x = Operand{ctx.emitTemplate(a, {x, lit(APInt::getOneBitSet(W, t->b))}), true};
+  }
+  if (t->b) {
+    abi::TemplateSpec s;
+    s.op = "lshr";
+    s.w = w;
+    s.shape = "hl";
+    x = Operand{ctx.emitTemplate(s, {x, lit(APInt(W, t->b))}), true};
+  }
+  abi::TemplateSpec tr;
+  tr.op = "trunc";
+  tr.w = w;
+  tr.to = RailType{Kind::Int, 1};
+  Value *f = ctx.emitTemplate(tr, {x}, t->neg ? nullptr : &I);
+  if (t->neg) {
+    // NOT the bit into a fresh rail (xor_i1_hl with 1), never not_i1 in place: rule 4 keeps the icmp's value the
+    // result of a template (rule 2's collapse and the twins read a template rail as that value).
+    abi::TemplateSpec n;
+    n.op = "xor";
+    n.w = RailType{Kind::Int, 1};
+    n.shape = "hl";
+    ctx.emitTemplate(n, {Operand{f, true}, Operand{ConstantInt::getTrue(ctx.M.getContext()), false}}, &I);
+  }
+  return true;
+}
+
 } // namespace
 
 void lowerOpcode(LoweringContext &ctx, Instruction &I) {
   if (I.getType()->isVectorTy())
     internalError("spine: lowerOpcode on a vector (aggr::lowerVectorOp)", &I);
 
+  if (auto *bo = dyn_cast<BinaryOperator>(&I); bo && spine::regionInPlace(ctx, *bo))
+    return;   // rule 17: a register's in-place gate in a cq_invert region
+  if (lowerBitTest(ctx, I))
+    return;   // cq-810fs
+
   if (auto *bo = dyn_cast<BinaryOperator>(&I)) {
-    if (spine::regionInPlace(ctx, *bo))
-      return;   // rule 17: a register's in-place gate in a cq_invert region
     if (spine::notView(ctx, *bo))
       return;   // cq-1lj5r: read negated, inside an X bracket at each reader
     const char *op = binName(bo->getOpcode());
