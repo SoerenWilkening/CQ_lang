@@ -75,8 +75,9 @@ CASES = [
     # (was: 'mirror would free ... while a rail outside the scope still reads it').
     ("rolled_r6_branch", "rb", [], "pass", []),
     # cq-esiw9 (CR rules 5, 6): an arm-local rail's clean-up at the return reads a rail defined later on every path of the
-    # same arm (was: it gave way to the rail's own _unc, which read a rail already freed).
-    ("rule6_arm_exit", "ae", [], "pass", [r"call void @cq_template_sub_i64_hl_unc"]),
+    # same arm (was: it gave way to the rail's own _unc, which read a rail already freed). Since b6fde56f1 (cq-2h7xa) y + 7
+    # is rule 6's in-place gate on y's rail, so no clean-up of y remains.
+    ("rule6_arm_exit", "ae", [], "pass", [r"call void @cqrt_addc_i64\(i32 %[0-9]+, i64 7\)"]),
 ]
 
 # cq-a24ig: probe -> (regex, most occurrences in the lowered module). kcut_items at ab02e1db: 300 run phis and 152 item
