@@ -447,8 +447,34 @@ bool preserveOldValue(LoweringContext &ctx, FnState &st, Register &R, CallInst &
 } // namespace
 
 void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
-  if (!flag)
+  if (!flag && ctx.currentPredicate().isTop())
     internalError("rot-cry: lowerControlledTheta without a flag (an uncontrolled theta is rule 2's)", &T);
+  // cq-810fs (rule 8): under NOT g, an Ry is X(g), Ry under g, X(g), no !g rail, while the flag is not built: not where
+  // g is (or may be) the target, nor with a recorded xorc (its undo would read g outside the bracket).
+  // g's rail is read when first asked (a switch case atom is a template made there).
+  Value *neg = nullptr;
+  bool negRead = false;
+  auto ctl = [&] {
+    if (!flag && !(flag = ctx.currentFlag()))
+      internalError("rot-cry: the flag of a predicate other than true is constant true", &T);
+    return flag;
+  };
+  auto bracketable = [&](Value *rail, RailType rw) {
+    if (!flag && !negRead) {
+      neg = ctx.preds().negatedAtomRail(ctx, ctx.currentPredicate());
+      negRead = true;
+    }
+    return !flag && neg && neg != rail &&
+           (rw.kind != Kind::Int || rw.bits != 1 || mayAlias(ctx, neg, rail) == Alias::Distinct);
+  };
+  auto ry = [&](Value *rail, RailType rw, Value *a, bool qa) {
+    if (!bracketable(rail, rw))
+      return controlledRy(ctx, ctl(), rail, rw, a, qa);
+    abi::CoreSpec x{abi::Core::NotI1, RailType{Kind::Int, 1}};
+    ctx.emitCore(x, {neg});
+    controlledRy(ctx, neg, rail, rw, a, qa);
+    ctx.emitCore(x, {neg});
+  };
   if (T.arg_size() != 2)
     internalError("rot-cry: cq_theta with other than two arguments", &T);
   const Value *v = T.getArgOperand(0);
@@ -493,7 +519,7 @@ void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
       d = d | p.eff;
     R->dirty = d;
     R->active.clear();
-    controlledRy(ctx, flag, rail, w, angle.v, angle.handle);
+    ry(rail, w, angle.v, angle.handle);
     R->uses = rail->getNumUses();
     st.of[&T] = R;
     for (const User *U : T.users())
@@ -588,6 +614,9 @@ void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
   } else {
     if (R->w.kind != w.kind || R->w.bits != w.bits)
       internalError("rot-cry: a prep of another width into a register", &T);
+    // cq-810fs: a second prep of a register keeps the flag, built first: it may read the register (h2 of
+    // tests/pred/probes/false_edge_bracket.c), and a read since the first prep forbids the undo below.
+    ctl();
     // Rule 10 (ruling 2026-11-02, cq-oa67): when the first prep cannot be undone (the register holds a
     // quantum value or was rotated in place, something read it since, an old value is read after this
     // prep, a quantum angle's rail is gone) or this prep runs under a classical guard, the second prep is a
@@ -615,7 +644,7 @@ void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
       N->seed = vv;
       N->guarded = true;   // the register's handle moved: every merge of it is rule 9's
       N->locked = true;
-      controlledRy(ctx, flag, N->rail, N->w, angle.v, angle.handle);
+      ry(N->rail, N->w, angle.v, angle.handle);
       N->active.push_back(Prep{q, angle.v, nullptr, angle.handle});
       N->all = full;
       N->uses = N->rail->getNumUses();
@@ -624,6 +653,11 @@ void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
       return;
     }
   }
+
+  // The flag, when the prep needs it, is built before the undo below changes the register (an atom may read it).
+  Value *lit = xorLiteral(ctx, R->seed, vv);
+  if (lit || !bracketable(R->rail, R->w))
+    ctl();
 
   // Rule 10: undo every active prep that may have fired where this one runs.
   bool overlap = false;
@@ -666,10 +700,9 @@ void lowerControlledTheta(LoweringContext &ctx, CallInst &T, Value *flag) {
   R->active = std::move(still);
 
   // The prep itself: r = v where the arm runs (xorc from the straight-through value), then Ry.
-  Value *lit = xorLiteral(ctx, R->seed, vv);
   if (lit)
     recordXorc(ctx, flag, *R, lit);
-  controlledRy(ctx, flag, R->rail, R->w, angle.v, angle.handle);
+  ry(R->rail, R->w, angle.v, angle.handle);
   R->active.push_back(Prep{q, angle.v, lit, angle.handle});
   R->all = R->all ? (*R->all | full) : full;
   R->uses = R->rail->getNumUses();
