@@ -1,9 +1,12 @@
 ; cq-wskg (rule 16; gate 2a taint-h2 p22_die): a call of a DEFINED noreturn function under a quantum
 ; predicate. A callee that aborts on every path with nothing before (die: abort; die2 -> die_code: exit or
 ; abort) is abort_i1(pred), never the original call. Source: tests/eff-tape/probes/noreturn_defined.c.
+; die2(c) is its _ctl clone, whose every block runs under the clone's control: each arm's abort_i1 returns.
 ; CHECK p22: call void @cqrt_abort_i1(
 ; CHECK-COUNT p22: @die( 0
-; CHECK p22b: call void @cqrt_abort_i1(
+; CHECK p22b: call fastcc void @__cq_q_die2_0_ctl(
+; CHECK __cq_q_die_code_0_ctl: call void @cqrt_abort_i1(
+; CHECK-COUNT __cq_q_die_code_0_ctl: unreachable 0
 ; CHECK-COUNT p22b: @die2( 0
 ; ModuleID = 'noreturn_defined.c'
 source_filename = "noreturn_defined.c"
