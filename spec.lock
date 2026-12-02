@@ -1,9 +1,9 @@
 # CQ_spec pin, written by tools/spec_lock.py --write. Spec: examples/, CONSTRUCTION_RULES.md, CQ.h.
 # Also locked because we consume them: BACKEND_ABI.md (non-normative, CONSTRUCTION_RULES.md wins over it)
 # and _tools/drivers.txt (input data). A drift in either of those two is a re-pin, not a spec issue.
-commit a829a1dc56e01c0710b28e734104affd07bf2b1f
+commit 8e2e825fd8d0ac52711ddb2bd0b385c194e16264
 cf6a971c2cfaac1a66aabe7f24c943c6fbb8a95435c1d189b5aa2cca0b25e041  BACKEND_ABI.md
-355ecff247ec232e38d8b64cd7c137203af54696656a0f77e1d722db02253c5a  CONSTRUCTION_RULES.md
+6ed02e84fad419ab56fea137d8e3c14e17a3edd91aeec0e52b6616019c4ab596  CONSTRUCTION_RULES.md
 7d3930eaeeac4e160e0eecef97e386d4ec768be421efa875e786cb9bc9b643a4  CQ.h
 17bfc1180952ef0966f335babe12e744305c662afaad94703255dbf403891902  _tools/drivers.txt
 721d422960294e2fe9c8821f9365f47679bd71dc815f2594c84f2cd3de8f7611  examples/01_add_classical_const/add_classical_const.O1.ll
