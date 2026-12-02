@@ -1371,8 +1371,10 @@ def _no_twin_clones(bodies: Dict[str, str]) -> Set[str]:
         if re.search(r"\bcall void @llvm\.mem(cpy|move|set)\.", body):
             return True
         frames = set(re.findall(r"(?m)^\s+(%\"?cq\.[-\w.$\"]+) = alloca\b", body))
+        # @__cq_k: the received K the pass saves and restores around a clone's body (aac601b93, cq-9kcq), its own slot
         for m in re.finditer(r"(?m)^\s+store [^\n]*?, ptr ([@%][-\w.$\"]+)", body):
-            if m.group(1) not in frames and not m.group(1).startswith("@__cq_act_") and not frame_gep(body, frames, m.group(1)):
+            if m.group(1) not in frames and m.group(1) != "@__cq_k" and not m.group(1).startswith("@__cq_act_") \
+                    and not frame_gep(body, frames, m.group(1)):
                 return True
         if any(not _NEUTRAL_CALLEE.match(c) and c not in bodies for c in _CALLED.findall(body)):
             return True
@@ -1587,7 +1589,8 @@ def _loads_bus(f: str, bodies: Dict[str, str], written: Set[str] = frozenset()) 
         if g in seen or g not in bodies:
             continue
         seen.add(g)
-        if "@cqrt_qram_load_" in bodies[g]:
+        # a bus load, or a cell handle (ABI §1.10, a67c0dab0) a gate reads in place: both read the cells' current version
+        if "@cqrt_qram_load_" in bodies[g] or "@cqrt_cell_" in bodies[g]:
             return True
         if " = load " in bodies[g] and any(re.search(re.escape(w) + r"\b", bodies[g]) for w in written):
             return True   # rule 20 (c): a plain load of a host-resident global that can change
