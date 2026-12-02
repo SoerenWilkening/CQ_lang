@@ -1282,6 +1282,8 @@ class ExitRoles(unittest.TestCase):
         out = run.ctl_measures_module(text)
         self.assertEqual(out.count("call void @cqd_out_ctl_measure(i32 %v)"), 1)
         self.assertLess(out.index("cqd_out_ctl_measure"), out.index("define i32 @p_t("))
+        # rule 2 in the clone: its measurement names its function and site as well (calls.probes ctl_measure_arm)
+        self.assertLess(out.index("call void @cqd_out_meas_fn(ptr @.cqd.fn.0,"), out.index("define i32 @p_t("))
 
     # cq-2pdir: me_cbr's other_register mutant in the rolled lowering: the trip's one site measures a copy of
     # select(j == 3, v_j, w), v_j the carried header phi (its advance a three-rail select back to it), w loop-invariant
