@@ -366,7 +366,7 @@ bool lowerNarrow(LoweringContext &ctx, Instruction &I) {
       bindOperand(ctx, &I, Operand{it->second.rail, true});
       return true;
     }
-    if (sh.narrowSkipped.count(w)) {
+    if (isa<ZExtInst>(w) && sh.narrowSkipped.count(w)) {   // not a bit piece's lshr (cq-810fs)
       if (widthOf(cast<ZExtInst>(w)->getOperand(0)) != M)
         internalError("spine: a skipped zext read by a trunc to another width", &I);
       bindOperand(ctx, &I, ctx.operand(cast<ZExtInst>(w)->getOperand(0)));
