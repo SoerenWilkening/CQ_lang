@@ -1838,14 +1838,25 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
     cq_invert_end();
     return cq_measure(a);
 }
+/* cq-ou1ff: the bare knapsack step; -O1 folds it into u = rem - W[i] (read by the sign test) and rem' = select c_i, u, rem */
+int bare(u8 r0, double tr, unsigned c0, double tc, int n, double p) {
+    u8 rem = r0; unsigned c = c0;
+    cq_theta(&rem, tr); cq_theta(&c, tc);
+    cq_invert_begin();
+    for (int i = 0; i < n; i++) { rem -= W[i]; if ((signed char)rem >= 0) cq_phi(p); rem += (c >> i) & 1 ? 0 : W[i]; }
+    cq_invert_end();
+    return cq_measure(rem);
+}
 """
     PROTOS = ("int items(unsigned char,double,unsigned,double,int,double);"
               "unsigned accum(unsigned,double,unsigned,double,int);unsigned cross(unsigned,double,int,double);"
-              "unsigned char cross_op(unsigned char,double,unsigned char,double,int)")
+              "unsigned char cross_op(unsigned char,double,unsigned char,double,int);"
+              "int bare(unsigned char,double,unsigned,double,int,double)")
     CALLS = [("items", ["unsigned char", "double", "unsigned", "double", "int", "double"]),
              ("accum", ["unsigned", "double", "unsigned", "double", "int"]),
              ("cross", ["unsigned", "double", "int", "double"]),
-             ("cross_op", ["unsigned char", "double", "unsigned char", "double", "int"])]
+             ("cross_op", ["unsigned char", "double", "unsigned char", "double", "int"]),
+             ("bare", ["unsigned char", "double", "unsigned", "double", "int", "double"])]
 
     @classmethod
     def setUpClass(cls):
@@ -1881,6 +1892,19 @@ unsigned cross(unsigned a0, double ta, int n, double p) {
                 o = (prev * 3 & 0xFF) ^ x
                 prev, a = a, (a + o) & 0xFF
             self.assertEqual(self.run1(3, ["0x%x" % a0, HALF, "0x%x" % x, HALF, i32(n)])[0], a, (a0, x, n))
+
+    def test_select_of_an_update_read_before(self):
+        W = [5, 9, 3, 7]
+        for r0, c, n in [(20, 0b1011, 4), (8, 0b0110, 3), (0x90, 0b1111, 4), (30, 0, 2)]:
+            start = (r0 + sum(W[i] for i in range(n) if c >> i & 1)) & 0xFF   # F⁻¹(s)
+            rem, phis = start, 0
+            for i in range(n):   # the run from F⁻¹(s): its sign tests
+                u = (rem - W[i]) & 0xFF
+                phis += u < 0x80
+                rem = u if c >> i & 1 else rem
+            self.assertEqual(rem, r0)
+            got = self.run1(4, ["0x%x" % r0, HALF, i32(c), HALF, i32(n), f64(0.25)])
+            self.assertEqual(got, (start, phis), (r0, c, n))
 
     def test_cross_trip_reader(self):
         a, n = 50, 4
