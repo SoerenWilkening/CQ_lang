@@ -1,7 +1,8 @@
 ; cq-a63l (CR rule 23 at f684858): see env_object_bytes.c (clang 19.1.7 -O1). A load of a fenv_t holding a
-; quantum part reads its host part (its representation is unspecified in C).
-; CHECK env_bytes: load i8, ptr %{{e}}
-; CHECK env_bytes: call i32 @fesetenv(ptr noundef nonnull %{{e}})
+; quantum part reads its host part (its representation is unspecified in C). The object is on the bus (rule 20): the
+; load is a bus load of its byte, fesetenv is made on a __cq_alloc copy (rule 23, 0a6708461).
+; CHECK env_bytes: call i32 @cqrt_qram_load_i8_hl(i32 %{{m}}, i64 %{{e}})
+; CHECK env_bytes: call i32 @fesetenv(ptr %{{c}})
 source_filename = "/tmp/fenvobj.c"
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx16.0.0"
