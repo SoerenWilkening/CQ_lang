@@ -1574,7 +1574,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       for (Instruction &I : *bb)
         for (const Use &Us : I.uses()) {
           auto *ui = cast<Instruction>(Us.getUser());
-          if (inSub(ui->getParent()) || is_contained(cBound, ui))
+          // rule 5 Same cell: the cell carries it (loops-classical binds no fields; trip_factor pd_csub)
+          if (inSub(ui->getParent()) || is_contained(cBound, ui) || bus::inPlaceOnCell(ctx, I))
             continue;
           if (!is_contained(outs, &I))
             outs.push_back(&I);
@@ -2693,6 +2694,9 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
         if (isa<BinaryOperator>(I) && any_of(hphis, [&](PHINode *h) {
               return spine::shared(ctx).regionLoopPhis.count(h) && h->getIncomingValueForBlock(latch) == &I;
             }))
+          effects = true;
+        // Rule 5 Same cell: a step of an in-place form changes the cell, a bus access (exit_conjunct ec_while).
+        if (bus::inPlaceOnCell(ctx, I))
           effects = true;
         if (!effects) {
           bool varies = !isQ(&I) && any_of(I.operands(), [&](const Use &U) { return perTrip.count(U.get()); });

@@ -279,7 +279,7 @@ add_test(NAME loops-cutoff-trip-cbr
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
           --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT} --timeout 900
           --br-in __cq_q_pa_loop_100=4 --calls-in __cq_q_pa_loop_100=cqrt_alloc_i1=9
-          --br-in __cq_q_pa_loop2_100=4 --br-in pb_call=8 --calls-in pb_call=__cq_q_pb_note_11_b2147483647_ctl=4
+          --br-in __cq_q_pa_loop2_100=4 --br-in pb_call=8 --calls-in pb_call=__cq_q_pb_note_11_b4294967295_2147483647_ctl=4
           --br-in __cq_q_pc_inner_1000_ctl=4 --br-in pd_trip=4 --br-in __cq_q_pe_f_100=8 --br-in __cq_q_pe_f_100_unc=8
           --br-in pf_nested=8 --br-in pg_abort=8 --br-in ph_measure=8
           ${CMAKE_CURRENT_SOURCE_DIR}/probes/trip_cbr.O1.ll
