@@ -65,7 +65,8 @@ j:
   ret i32 %r
 }
 
-; A loop whose body may abort on a quantum condition: the latch and the loop's exit are uncontrolled.
+; A loop whose body may abort on a quantum condition: the abort edge is a quantum exit of the loop (CR rule 14,
+; 075cd2b00), so every trip, header and latch included, runs under the trip predicate; the loop's exit is uncontrolled.
 define i32 @loop_abort(i32 %a, double %th, i32 %n) {
 entry:
   %x = tail call i32 @cq_theta_si32(i32 %a, double %th)
@@ -198,7 +199,7 @@ int main() {
     if (S)
       CHECK(T.isQuantum(named(F, "p"), *S), "@phi_both_live %p quantum (contrast)");
   }
-  expectCT(T, *M->getFunction("loop_abort"), {{"h", false}, {"die", true}, {"latch", false}, {"exit", false}});
+  expectCT(T, *M->getFunction("loop_abort"), {{"h", true}, {"die", true}, {"latch", true}, {"exit", false}});
   expectCT(T, *M->getFunction("nested"),
            {{"arm", true}, {"dead", true}, {"d1", true}, {"d2", true}, {"cont", true}, {"join", false}});
 
