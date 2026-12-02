@@ -168,6 +168,44 @@ declare void @__cq_invert_begin() local_unnamed_addr #2
 ; Function Attrs: noduplicate
 declare void @__cq_invert_end() local_unnamed_addr #2
 
+; Function Attrs: nounwind ssp uwtable
+define range(i32 0, 256) i32 @ip_bare(i1 noundef zeroext %0, double noundef %1, i8 noundef zeroext %2, double noundef %3, i32 noundef %4) local_unnamed_addr #0 {
+  %6 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %0, double noundef %1) #3
+  %7 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext %2, double noundef %3) #3
+  %8 = and i32 %4, 3
+  %9 = icmp eq i32 %8, 0
+  br i1 %9, label %12, label %10
+
+10:                                               ; preds = %5
+  %11 = zext nneg i32 %8 to i64
+  br label %16
+
+12:                                               ; preds = %24, %5
+  %13 = phi i8 [ %7, %5 ], [ %25, %24 ]
+  %14 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %13) #4
+  %15 = zext i8 %14 to i32
+  ret i32 %15
+
+16:                                               ; preds = %10, %24
+  %17 = phi i64 [ 0, %10 ], [ %26, %24 ]
+  %18 = phi i8 [ %7, %10 ], [ %25, %24 ]
+  %19 = getelementptr inbounds [4 x i8], ptr @W, i64 0, i64 %17
+  %20 = load i8, ptr %19, align 1, !tbaa !6
+  %21 = sub i8 %18, %20
+  %22 = icmp sgt i8 %21, -1
+  br i1 %22, label %24, label %23
+
+23:                                               ; preds = %16
+  tail call void @cq_phi(double noundef 2.500000e-01) #4
+  br label %24
+
+24:                                               ; preds = %23, %16
+  %25 = select i1 %6, i8 %21, i8 %18
+  %26 = add nuw nsw i64 %17, 1
+  %27 = icmp eq i64 %26, %11
+  br i1 %27, label %12, label %16, !llvm.loop !16
+}
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #2 = { noduplicate "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
@@ -191,6 +229,7 @@ attributes #5 = { noduplicate nounwind }
 !10 = !{!"llvm.loop.mustprogress"}
 !11 = !{!"llvm.loop.unroll.disable"}
 !12 = distinct !{!12, !10, !11}
-!13 = !{i64 2147518768}
-!14 = !{i64 2147518824}
+!13 = !{i64 2147519900}
+!14 = !{i64 2147519956}
 !15 = distinct !{!15, !10, !11}
+!16 = distinct !{!16, !10, !11}

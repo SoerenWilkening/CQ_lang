@@ -39,3 +39,17 @@ unsigned ip_inv(_Bool q0, double th, unsigned char r0, double ph, unsigned n) {
   cq_invert_end();
   return cq_measure(rem);
 }
+
+/* ip_bare (cq-810fs): ip_chain with the first update unconditional. clang -O1 folds the two updates into
+ * u = rem - W[i] (also read by the flag) and rem' = select q, u, rem, which is u + (q ? 0 : W[i]): the same two gates
+ * on the carried rail, no select rail per trip. */
+unsigned ip_bare(_Bool q0, double th, unsigned char r0, double ph, unsigned n) {
+  _Bool q = q0; cq_theta(&q, th);
+  unsigned char rem = r0; cq_theta(&rem, ph);
+  for (unsigned i = 0; i < (n & 3); i++) {
+    rem -= W[i];
+    if ((rem >> 7) & 1) cq_phi(0.25);
+    rem += q ? 0 : W[i];
+  }
+  return cq_measure(rem);
+}

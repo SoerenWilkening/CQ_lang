@@ -1275,11 +1275,18 @@ bool rewriteLoadRelative(Function &F) {
 // `s = select c, (y op o), y` (either arm order, op a plain add, xor or sub whose only user is s, o not y) is
 // `s = y op (select c, o, 0)`, the same value, so `if (c) y += o;` lowers as `y += c ? o : 0;` does. Rolled-loop
 // accumulators keep their merge (rule 14).
-bool selectOfUpdate(Function &F, LoopInfo &LI) {
+// cq-810fs (owner 2026-12-02, SPEC_ISSUES): with `inLoop` (the loops the final taint calls classical: rule 14's first
+// case) the same in such a loop, and there `y op o` may also have readers that come before s: s is then
+// `(y op o) op⁻¹ (select c, 0, o)`, so rem -= w; …; rem += x ? 0 : w is two in-place gates on the one carried rail.
+bool selectOfUpdate(Function &F, LoopInfo &LI, const DominatorTree *DT = nullptr,
+                    function_ref<bool(const Loop *)> inLoop = nullptr) {
   SmallVector<SelectInst *, 4> work;
   for (Instruction &I : instructions(F))
-    if (auto *s = dyn_cast<SelectInst>(&I); s && s->getType()->isIntegerTy() && !LI.getLoopFor(s->getParent()))
-      work.push_back(s);
+    if (auto *s = dyn_cast<SelectInst>(&I); s && s->getType()->isIntegerTy()) {
+      const Loop *L = LI.getLoopFor(s->getParent());
+      if (inLoop ? L && inLoop(L) : !L)
+        work.push_back(s);
+    }
   bool changed = false;
   for (SelectInst *s : work) {
     for (unsigned arm : {1u, 2u}) {
@@ -1287,7 +1294,10 @@ bool selectOfUpdate(Function &F, LoopInfo &LI) {
       Value *y = s->getOperand(3 - arm);
       // Owner 2026-11-27: `sub y, o` (y operand 0) is an in-place update as add and xor are.
       bool sub = u && u->getOpcode() == Instruction::Sub;
-      if (!u || !u->hasOneUse() ||
+      bool read = u && !u->hasOneUse() && inLoop && all_of(u->users(), [&](User *x) {
+        return x == s || DT->dominates(cast<Instruction>(x), s);
+      });
+      if (!u || (!u->hasOneUse() && !read) ||
           (u->getOpcode() != Instruction::Add && u->getOpcode() != Instruction::Xor && !sub) ||
           u->getOperand(0) == u->getOperand(1) || (u->getOperand(0) != y && u->getOperand(1) != y) ||
           (sub && u->getOperand(0) != y))
@@ -1295,6 +1305,20 @@ bool selectOfUpdate(Function &F, LoopInfo &LI) {
       Value *o = u->getOperand(u->getOperand(0) == y ? 1 : 0);
       IRBuilder<> B(s);
       Constant *zero = Constant::getNullValue(s->getType());
+      if (read) {
+        // The arm that is y takes u back by o: u - o (add), u + o (sub), u ^ o (xor).
+        Value *d = arm == 1 ? B.CreateSelect(s->getCondition(), zero, o) : B.CreateSelect(s->getCondition(), o, zero);
+        Instruction::BinaryOps inv = u->getOpcode() == Instruction::Add   ? Instruction::Sub
+                                     : u->getOpcode() == Instruction::Sub ? Instruction::Add
+                                                                          : Instruction::Xor;
+        u->dropPoisonGeneratingFlags();   // s read u only where c chose it; now it reads u always
+        Value *r = B.CreateBinOp(inv, u, d);
+        r->takeName(s);
+        s->replaceAllUsesWith(r);
+        s->eraseFromParent();
+        changed = true;
+        break;
+      }
       Value *d = arm == 1 ? B.CreateSelect(s->getCondition(), o, zero) : B.CreateSelect(s->getCondition(), zero, o);
       // The update's operand order (rule 6: operand 0 is the rail updated when both operands are dead). No nuw/nsw: fewer poison values.
       Value *r = B.CreateBinOp(u->getOpcode(), u->getOperand(0) == y ? y : d, u->getOperand(0) == y ? d : y);
@@ -1954,6 +1978,48 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
           FAM.invalidate(*F, PreservedAnalyses::none());
         }
       if (moved) {
+        T = cq::TaintInfo();
+        T = cq::computeTaint(M, TO);
+      }
+    }
+    // 3d. CR rule 6, a select of an update in a loop with a classical trip count (cq-810fs): which loops those are is a
+    // question of taint, so after it, and taint afresh once more when it rewrote anything (no CFG change).
+    {
+      bool rewrote = false;
+      for (Function *F : Tainted) {
+        SmallVector<const cq::Specialization *, 4> specs;
+        for (const cq::Specialization &S : T.specializations())
+          if (S.F == F && !S.table)
+            specs.push_back(&S);
+        // Every exiting branch of the loop and of the loops around it is classical in every specialization but the table
+        // clones (§1.4: every formal a handle, reached through a clone-table row only; the rewrite is a value identity there).
+        auto classical = [&](const Loop *L) {
+          for (; L; L = L->getParentLoop()) {
+            SmallVector<BasicBlock *, 4> exiting;
+            L->getExitingBlocks(exiting);
+            if (exiting.empty())   // rule 14's "No live exit": left only through a noreturn call, under a cutoff
+              return false;
+            for (const BasicBlock *X : L->blocks()) {
+              if (!L->isLoopExiting(X))
+                continue;
+              const Instruction *t = X->getTerminator();
+              const Value *c = isa<BranchInst>(t) && cast<BranchInst>(t)->isConditional()
+                                   ? cast<BranchInst>(t)->getCondition()
+                                   : isa<SwitchInst>(t) ? cast<SwitchInst>(t)->getCondition() : nullptr;
+              if ((!c && !isa<BranchInst>(t)) || (c && any_of(specs, [&](auto *S) { return T.isQuantum(c, *S); })))
+                return false;
+            }
+          }
+          return true;
+        };
+        if (specs.empty() || !selectOfUpdate(*F, FAM.getResult<LoopAnalysis>(*F),
+                                             &FAM.getResult<DominatorTreeAnalysis>(*F), classical))
+          continue;
+        trace("select of an update in a classical loop: changed @" + F->getName());
+        rewrote = true;
+        FAM.invalidate(*F, PreservedAnalyses::none());
+      }
+      if (rewrote) {
         T = cq::TaintInfo();
         T = cq::computeTaint(M, TO);
       }
