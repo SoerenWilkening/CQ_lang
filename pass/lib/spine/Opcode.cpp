@@ -2334,6 +2334,12 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
     Value *h = yb->second.front().v;
     if (!registerRail(ctx, h) || fromChain(sh, ctx.unc(), O, h))
       continue;
+    // cq-1474g (ruling in SPEC_ISSUES.md): an xor of rule-5 garbage (a template value its _unc still cleans) is made out
+    // of place in the region and again after the end: xor is its own inverse, so that is the register's value, and the
+    // garbage keeps its _unc instead of staying as a kept rail entangled with what the region read.
+    // shortcut: add/sub of such garbage stay in place and kept, upgrade when a program needs them.
+    if (opc == Instruction::Xor && ctx.unc().liveRole(ctx.unc().idOf(h)) == Role::Garbage)
+      continue;
     // The values the rail holds now (the old value), and their readers after the gate inside the region.
     SmallVector<const Value *, 4> aliases;
     for (auto &[V, ops] : sh.binds)
