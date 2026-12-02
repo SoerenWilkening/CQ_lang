@@ -401,10 +401,13 @@ attributes #6 = { noduplicate nounwind }
 ; CHECK-COUNT chain: @cqrt_free( 0
 ; CHECK mem_add: call void @cqrt_add_i32(i32 %{{q}}, i32 %{{h}})
 ; CHECK-COUNT mem_add: @cq_template_ 0
-; CHECK-COUNT mem_add: @cqrt_free( 1
+; CHECK-COUNT mem_add: @cqrt_free( 0
+; CHECK-COUNT mem_add: @cqrt_cell_i32( 2
 ; CHECK mem_xor: call void @cqrt_copy_i8(i32 %{{b}}, i32 %{{h}})
 ; CHECK-COUNT mem_xor: @cq_template_ 0
-; CHECK-COUNT mem_xor: @cqrt_free( 1
+; CHECK-COUNT mem_xor: @cqrt_free( 0
+; CHECK-COUNT mem_xor: @cqrt_cell_i8( 2
+; USERCHECK mem_xor
 ; CHECK arm: call void @cqrt_add_i32(i32 %{{c}}, i32 %{{t}})
 ; CHECK-COUNT arm: @cq_template_add 0
 ; CHECK-COUNT arm: @cq_template_sub 0

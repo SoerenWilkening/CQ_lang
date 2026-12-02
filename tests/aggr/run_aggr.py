@@ -30,14 +30,15 @@ ENTRIES = {
         # inverses. x is not cleaned at lane 3 of s: the inverse would read that lane, garbage computed
         # from x (CR rule 6 composite case; uncompute drops it, as for a scalar update).
         "p_vint": 1 + 4 + 4 + 4 + 3 + 3,
-        # umul.with.overflow: value and flag templates; zext; add; rule 6's inverse of the add
-        "p_ovf": 5,
+        # umul.with.overflow: value and flag templates; zext; the add is rule 6's in-place gate on the zext's
+        # dead rail (b6fde56f1, cq-2h7xa)
+        "p_ovf": 3,
     },
     "fields.ll": {
-        # add, mul, add, xor, and rule 6's inverses of the last add and xor (their old values are dead);
-        # no gate for any insertvalue/extractvalue, x is read through field 0 after x + c (kept)
-        "p_fields": 6,
-        "p_constagg": 7,    # mul, add, sub, xor, and rule 6's inverses of add, sub and xor
+        # add, mul; the last add and xor are rule 6's in-place gates on their dead old values (b6fde56f1,
+        # cq-2h7xa); no gate for any insertvalue/extractvalue, x is read through field 0 after x + c (kept)
+        "p_fields": 2,
+        "p_constagg": 1,    # mul; add, sub and xor are rule 6's in-place gates (b6fde56f1, cq-2h7xa)
     },
     "widen.ll": None,      # cq-oa67: cq-lower, cq-verify and §6 only (no template count asserted)
     "mulconst.ll": None,   # cq-z6bul: one rule 6 clean-up per rail across the scalar and lane forms

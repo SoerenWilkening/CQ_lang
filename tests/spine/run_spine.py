@@ -50,7 +50,10 @@ def probes(a) -> int:
     §6-equal to its C program."""
     failures = 0
     out = ROOT / "build" / "tests" / "spine" / "out"
+    out.mkdir(parents=True, exist_ok=True)
     for p in sorted((Path(__file__).parent / "probes").glob("*.ll")):
+        if a.probe and p.stem not in a.probe:
+            continue
         dest = out / ("probe_" + p.name)
         # `; TIMEOUT <s>` (cq-hfj9): cq-lower must finish within s seconds (a walk once exponential)
         tm = re.search(r"^; TIMEOUT (\d+)$", p.read_text(), re.M)
@@ -96,6 +99,8 @@ def probes(a) -> int:
     # probes/fatal/: each must stop cq-lower (non-zero exit, nothing written) with the text of its
     # `; FATAL: <text>` line on stderr (an internal error, never a decline: CLAUDE.md).
     for p in sorted((Path(__file__).parent / "probes" / "fatal").glob("*.ll")):
+        if a.probe and p.stem not in a.probe:
+            continue
         want = [m.group(1) for m in re.finditer(r"^; FATAL: (.*)$", p.read_text(), re.M)]
         dest = out / ("fatal_" + p.name)
         dest.unlink(missing_ok=True)
@@ -119,8 +124,11 @@ def main() -> int:
     ap.add_argument("--opt", required=True)
     ap.add_argument("--spec", required=True)
     ap.add_argument("--show-diff", action="store_true")
+    ap.add_argument("--probe", action="append", help="run only these probes (file stem), no example")
     ap.add_argument("examples", nargs="*")
     a = ap.parse_args()
+    if a.probe:
+        return 1 if probes(a) else 0
     spec = Path(a.spec)
     out = ROOT / "build" / "tests" / "spine" / "out"
     out.mkdir(parents=True, exist_ok=True)

@@ -71,4 +71,5 @@ attributes #3 = { nounwind }
 ; USERCHECK kept_overtaken
 ; CHECK-COUNT kept_overtaken: call void @cqrt_qram_store_i32( 1
 ; CHECK-COUNT kept_overtaken: call void @cqrt_qram_load_i32_unc( 2
-; CHECK-COUNT kept_overtaken: call i32 @cqrt_qram_load_i32_hl( 1
+; CHECK-COUNT kept_overtaken: call i32 @cqrt_qram_load_i32_hl( 0
+; CHECK-COUNT kept_overtaken: call i32 @cqrt_cell_i32( 1

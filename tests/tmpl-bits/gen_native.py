@@ -17,7 +17,7 @@ WIDTHS = [1, 3, 7, 8, 16, 32, 63, 64, 65, 80, 100, 127, 128, 129, 200]
 BINARY = ["and", "or", "xor"]
 SHIFTS = ["shl", "lshr", "ashr"]
 FUNNEL = ["fshl", "fshr"]
-UNARY = ["bswap", "ctlz", "cttz", "ctpop"]
+UNARY = ["bswap", "bitreverse", "ctlz", "cttz", "ctpop"]
 
 
 def words(w):
