@@ -4978,6 +4978,15 @@ void Uncompute::openInvert(Instruction *begin, ArrayRef<Value *> *live) {
           r.cleanup || !r.cleanupReaders.empty() || I.defBlock(g) != P ||
           any_of(I.names(g), [&](RailId n) { return liveR.count(n) != 0; }))
         continue;
+      // cq-xdp8z (rule 6 with rule 5): a reader whose clean-up may still give way to its plain item (pruneOne decides
+      // when that reader is resolved) reads g through that item: g waits (lut3: hi = l & b cleaned through l ^ hi).
+      if (any_of(I.names(g), [&](RailId n) {
+            return any_of(I.rails[n].readerRecs, [&](unsigned rec) {
+              RailId o = I.info[rec].item;
+              return o != g && I.rails[o].cleanup && I.pending(o);
+            });
+          }))
+        continue;
       if (all_of(I.anchors(g), [&](Instruction *a) {
             return a->getParent() == P && (isa<CallBase>(a) || I.emitted.count(a) || I.isMergeHandle(a)) &&
                    cq::comesBefore(a, begin);

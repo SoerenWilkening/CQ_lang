@@ -75,6 +75,12 @@ Entry format:
 - Evidence: tests/eff-invert/probes/region_template_register.c rtr_xor (was a leaked i8 rail on every sample); lut3_8_iter.c passes --cq-check.
 - Bead: cq-1474g
 
+## CR rule 17 with rule 5: a rotated cell value read after the `end` (ruling)
+- Rule: CR rule 17 "A value made in the region and read after its `end`" (no copy crosses the `end`; a rotation is never repeated; a register the region rotated is its rail as the replay left it) and rule 5's in-place form and cell chain
+- Disagreement: the text does not say what a reader after the `end` gets for a value an in-place form or cell chain in the region leaves in its cell (a `cq_theta` result stored back, `x[1]` in lut3_8_iter's idx): it is no pure instruction, so it cannot be recomputed, and its load copy kept across the `end` is the leak the rule forbids (rem measured off by a table entry). Ruling (goal: what the C program computes): such a value (a cell chain's value, or a form's last step or its zext, with no change between the preceding store and the form) is a plain load of its cell made again after the `end`, the cell as the replay left it, as a rotated register is its rail; the load copy taken in the region is uncomputed inside it. CR text to land: in that paragraph, "a value an in-place form or cell chain leaves in its cell is its cell, loaded again after the `end`".
+- Evidence: tests/eff-invert/probes/region_lut_form.c rlf_form (was: rem off by 16 on about half the samples); lut3_8_iter.c passes --cq-check with the unary-iteration lookup.
+- Bead: cq-xdp8z
+
 ## CR rule 2 with rule 5: a cq_theta of a value a plain store copied into its cell (ruling)
 - Rule: CR rule 2 (a rotation of an existing rail is an Ry on that rail) and rule 5 Readers (a form may start at the value a preceding store wrote)
 - Disagreement: rule 5 lets an in-place form start at the value a preceding plain store wrote, the cell then standing for that value. A plain store copies a rail into the cell, so a cq_theta step that reads that value rotated the copy, not the value's rail. Ruling: a form or cell chain whose cq_theta step reads, unchanged, the value a plain store (no in-place form) wrote is not taken; the rotation is the value's rail's (rule 2) and the store is lowered as written.
