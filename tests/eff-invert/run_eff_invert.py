@@ -83,6 +83,7 @@ CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
            "region_loops.O1.ll": ["rls_two", "rls_three"],   # cq-lonzp: several rolled loops in one region
            "region_lineloop.O1.ll": ["rll_line"],   # cq-xdp8z: a straight-line update whose image a region loop carries
            "region_template_register.O1.ll": ["rtr_xor", "rlc_lut"],   # cq-1474g, cq-xdp8z (lut3_8_iter)
+           "region_lut_form.O1.ll": ["rlf_form"],   # cq-xdp8z: a form's value read after the end is loaded again
            "region_cell_theta.O1.ll": ["rct_bool", "rct_add"],   # cq-yv1ju: a cq_theta of a value stored as a copy
            "invert_chain.O1.ll": ["inv_chain"],   # cq-avqv3: a table twin undoes a rule 6 chain readers first
            "dup_begin.O1.ll": ["p_dup"],

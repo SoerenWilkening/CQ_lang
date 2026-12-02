@@ -1779,13 +1779,23 @@ void bindCellLoad(LoweringContext &ctx, const Instruction *x, const Value *q) {
 bool reloadChainValue(LoweringContext &ctx, const Instruction &x, bool bind) {
   if (x.getFunction() != ctx.S.F)
     return false;
-  for (auto &[r, xs] : plan(ctx).loadAt)
+  Plan &P = plan(ctx);
+  for (auto &[r, xs] : P.loadAt)
     for (auto &[y, q] : xs)
       if (y == &x) {
         if (bind)
           bindCellLoad(ctx, y, q);
         return true;
       }
+  // cq-xdp8z: the last step of a form (or its zext), which its other readers read as a plain load of the cell taken at
+  // the form's end (bindReaders), is that cell's value as a chain value is.
+  for (auto &F : P.forms)
+    if (F->changes.empty() && !F->atStep && F->normalUpTo + 1 < int(F->steps.size()) &&
+        (F->steps.back().def == &x || F->zext == &x)) {
+      if (bind)
+        bindCellLoad(ctx, &x, F->ptr);
+      return true;
+    }
   return false;
 }
 
