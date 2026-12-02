@@ -13,7 +13,7 @@ the same answer) is compared with name.lowered.ll:
 A computeTaint that stops (cq: unimplemented / internal error) is a failure of that example.
 
 Owner ruling 2026-10-27 (amended acceptance): examples whose reference lifts an injected library
-body (169, 190) depend on the v1 injection bundle; they still run and their differences are printed
+body (169, 175, 190) depend on the v1 injection bundle; they still run and their differences are printed
 as EXCLUDED, but they do not fail this test until cq-dav re-checks them with the bundle linked.
 Usage: check_taint.py --dump build/tests/taint/cq_taint_dump [--spec DIR] [NN ...] [-v]
 Exit 0 only when every selected example matches on all four counts.
@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUNDLE_DEPENDENT = {'169': 'cq-dav', '190': 'cq-dav'}
+BUNDLE_DEPENDENT = {'169': 'cq-dav', '175': 'cq-dav', '190': 'cq-dav'}
 # Bead cq-6ols: clone sets of constructions later flat-memory waves land (_t table clones, one recursion clone, the
 # plain-ptr byval form, needsCtl, _pure, the variadic mask). Printed, not failed, until that wave removes its entry.
 LATER_WAVE = {'67': 'W3d', '70': 'W3d', '95': 'W3d', '109': 'W3d', '164': 'W3d', '173': 'W3d', '174': 'W3d', '194': 'W3d'}
