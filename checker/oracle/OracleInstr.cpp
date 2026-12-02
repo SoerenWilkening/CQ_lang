@@ -888,7 +888,7 @@ public:
   //  - a register's chain (comps): its value at the begin (the root: a quantum value of the function, defined outside
   //    the region, no formal) and, inside the region, each in-place image of it: `add`, `xor` or `sub y, o` (y operand 0
   //    for sub, either operand for add and xor), rule 6's select of such an update (`select c, f(y), y`, f read by the
-  //    select only), `o` a literal or a value not computed from the chain and c not either; of several updates of one
+  //    select and otherwise only before it), `o` a literal or a value not computed from the chain and c not either; of several updates of one
   //    value, those no other one follows in the region (the last on each path); merges of chain values (a phi, a select)
   //    and a rotation of one (cq_theta) are chain values too. A chain with no update is none. An update inside a loop of
   //    the region is not one (M2: such loops keep the forward model).
@@ -1214,6 +1214,14 @@ public:
         }
         return std::nullopt;
       };
+      // f read by S and otherwise only before S (SPEC_ISSUES "CR rule 6, select of an update", cq-810fs: `u = rem - w`
+      // read by a test, then `rem' = select x, u, rem`): those readers read a value made in the region (cq-ou1ff)
+      auto selArm = [&](Instruction *f, SelectInst *S) {
+        return all_of(f->users(), [&](User *U) {
+          auto *J = dyn_cast<Instruction>(U);
+          return J == S || (J && J != f && DT.dominates(J, S));
+        });
+      };
       // `S` as rule 6's select of an update: {y's operand (1 or 2), RegKind, y's operand in f(y)}
       auto asSelUpdate = [&](SelectInst *S, const R &r) -> std::optional<std::tuple<unsigned, int, unsigned>> {
         if (!intReg(S) || inLoopOf(S, r))
@@ -1222,7 +1230,7 @@ public:
           if (notImage.count({S, yo}))
             continue;
           auto *f = dyn_cast<Instruction>(S->getOperand(3 - yo));
-          if (!f || !f->hasOneUse() || !r.body.count(f))
+          if (!f || !r.body.count(f) || !selArm(f, S))
             continue;
           auto u = asUpdate(f, r);
           if (!u || f->getOperand(u->first) != S->getOperand(yo))
@@ -1235,13 +1243,13 @@ public:
         return std::nullopt;
       };
       auto isSelArm = [&](Instruction *f, const R &r) {   // f is the update a select of an update reads
-        if (!f->hasOneUse())
-          return false;
-        auto *S = dyn_cast<SelectInst>(f->user_back());
-        if (!S || !r.body.count(S))
-          return false;
-        auto s = asSelUpdate(S, r);
-        return s && S->getOperand(3 - std::get<0>(*s)) == f;
+        return any_of(f->users(), [&](User *U) {
+          auto *S = dyn_cast<SelectInst>(U);
+          if (!S || !r.body.count(S))
+            return false;
+          auto s = asSelUpdate(S, r);
+          return s && S->getOperand(3 - std::get<0>(*s)) == f;
+        });
       };
       // reachability inside the region (the last update on each path)
       auto follows = [&](Instruction *a, Instruction *b2, const R &r) {
