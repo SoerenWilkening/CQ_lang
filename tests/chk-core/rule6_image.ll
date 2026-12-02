@@ -1,6 +1,7 @@
 ; cq-o9mx (CR rule 5 sentence 1, rule 6, rulings 2 A): a rule-6 image is kept whether or not a rotated register's
 ; content reaches it. @img: s = v + old (v, old plain rails) cleans old against s (t = s - v; old ^= t; t _unc against
-; s, v; free old): s and v are operands of the inverse: role rule6_image. Everything else stays a leak:
+; s, vv; free old): s is an operand of the inverse: role rule6_image. vv is one too, but its producer's _unc can still
+; clean it (v is live; cq-cuu82), so it stays garbage. Everything else stays a leak:
 ;   %g  an ordinary template result left live, derived from s itself
 ;   %u  a copy taken and un-copied: copy(%p, %c) twice cleans nothing: %p's operand %q stays garbage
 ;   %l  a bus load's copy read by a rule-6 inverse: rule 5, a load copy is never cleaned by rule 6, so no image
