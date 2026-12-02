@@ -2402,7 +2402,10 @@ def compare(ours: Sequence[RunResult], other: Sequence[RunResult], against: str,
         for side, rr in (("our", o), ("oracle", r)) if oracle == "ref" else (("our", o),):
             reasons += _dirty_frees(k, side, rr)
         if oracle == "c" and k not in real_exits and not ((o.outputs or {}).get("abort_end") and ended[k]):
-            reasons += _leaks(k, o, r_by[k], capped[k] or ended[k])
+            # an end allows i1 garbage for K-cut activations past the C end; ours ending in its own host exit with no
+            # abort flag reading 1 ran none (pred_host_end REAL)
+            own_end = (o.outputs or {}).get("host_end") is not None and not _flag_on(o)
+            reasons += _leaks(k, o, r_by[k], capped[k] or (ended[k] and not own_end))
         if oracle == "c" and ended[k]:
             reasons += _exit_mismatch(k, o, r_by[k])
 
