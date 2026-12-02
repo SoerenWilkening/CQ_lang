@@ -161,14 +161,17 @@ class Equalities(unittest.TestCase):
         # is a function of that control (here its negation, 125's else-arm phase) still commutes
         smp = [0, 1, 2, 3, 5, 6]          # c = s >> 2 does not cross a, b fully
 
-        def mk(first, f):
+        def mk(first, f, pred=lambda a, s: 1 - a):
             return lambda a, b, s: dict(
-                rots=[ry(1, 3.0), ry(3, 0.5)] + [ry(2, 1.0, [9], [a]), ph(f, 1 - a, 0.5)][::1 if first else -1],
+                rots=[ry(1, 3.0), ry(3, 0.5)] + [ry(2, 1.0, [9], [a]), ph(f, pred(a, s), 0.5)][::1 if first else -1],
                 kept=[keep(1, a), keep(2, (s >> 1) & 1), keep(3, s >> 2)])
         self.ok(side("o", mk(True, 9), smp), side("r", mk(False, 9), smp))
         self.ok(side("o", mk(False, 9), smp), side("r", mk(True, 9), smp))
-        # the same predicate on another rail: nothing shows it does not read b, the order is fixed
-        self.bad(side("o", mk(True, 8), smp), side("r", mk(False, 8), smp), "rotation list differs")
+        # the same predicate on another rail: it reads 0 wherever the Ry fires, so the two commute (47494a170, cq-eo3vg:
+        # the Ry is compared only where it fires); a predicate that reads b there fixes the order
+        self.ok(side("o", mk(True, 8), smp), side("r", mk(False, 8), smp))
+        b_ = lambda a, s: (s >> 1) & 1
+        self.bad(side("o", mk(True, 8, b_), smp), side("r", mk(False, 8, b_), smp), "rotation list differs")
 
     def test_rys_sharing_only_a_control_commute(self):
         # two Ry on distinct targets b, c under the same control a: block-diagonal in a, commute
@@ -592,15 +595,15 @@ class LeakRule(unittest.TestCase):
             c = compare(self.ours(lambda a, b: [self.leak(9, a ^ b, "i32", role)]), self.c_side(), QKEY, "c")
             self.assertFalse(c.equal, role)
 
-    def test_k2_rail_needs_an_allocation(self):
-        # rule 20's kept n > K2: a garbage i1 is allowed per block the C program allocated, no more
-        rail = lambda a, b: [self.leak(9, a ^ b, "i1", "garbage")]
-        self.assertFalse(compare(self.ours(rail), self.c_side(), QKEY, "c").equal)
+    def test_k2_rail_is_structural(self):
+        # rule 20's kept n > K2 is identified in the lowered program (role n>K2, cq-0ldab), not allowed per block the C
+        # program allocated: a garbage i1 is a leak even where the C program allocated a rail-sized block
+        rail = lambda role: (lambda a, b: [self.leak(9, a ^ b, "i1", role)])
         one = [dataclasses.replace(r, outputs=dict(r.outputs, k2=[[8, 4096]])) for r in self.c_side()]
-        c = compare(self.ours(rail), one, QKEY, "c")
-        self.assertTrue(c.equal, c.reasons)
-        two = lambda a, b: rail(a, b) + [self.leak(10, a, "i1", "garbage")]
-        self.assertFalse(compare(self.ours(two), one, QKEY, "c").equal)
+        for cs in (self.c_side(), one):
+            c = compare(self.ours(rail("n>K2")), cs, QKEY, "c")
+            self.assertTrue(c.equal, c.reasons)
+            self.assertFalse(compare(self.ours(rail("garbage")), cs, QKEY, "c").equal)
 
     def test_garbage_fails(self):
         # an entangled garbage rail its sources could still clean, left live (c8, c7)
@@ -646,23 +649,20 @@ class LeakRule(unittest.TestCase):
         self.assertFalse(c.equal)
         self.assertTrue(any("a leak; cq-tt2j" in r and "fenv_flags" in r for r in c.reasons), c.reasons)
 
-    def test_a_k_per_capped_activation(self):
-        # one garbage i1 per recorded activation whose (loop, act) the C oracle capped on some sample
+    def test_a_k_is_structural(self):
+        # rule 14's kept a_K is identified in the lowered program (role a_K, cq-1leyz), kept whether or not any sample
+        # caps its loop; a garbage i1 is a leak on an uncut sample even where the C oracle capped the loop elsewhere
         from cqcheck.compare import _leaks
         rec = [{"loop": "f:%7", "act": 0, "n": 2, "capped": False}]
         c = self.c_side(rec)[0]
+        ak = self.ours(lambda a, b: [self.leak(9, 0, "i1", "a_K"), self.leak(10, 1, "i1", "a_K")])[0]
+        self.assertEqual(_leaks("s", ak, c, False), [])
         o = self.ours(lambda a, b: [self.leak(9, 0, "i1", "garbage")])[0]
-        self.assertEqual(_leaks("s", o, c, False, {("f:%7", 0)}), [])
-        o2 = self.ours(lambda a, b: [self.leak(9, 0, "i1", "garbage"), self.leak(10, 0, "i1", "garbage")])[0]
-        self.assertTrue(_leaks("s", o2, c, False, {("f:%7", 0)}))
-        # never capped anywhere (bound B <= K, rule 14: no a_K is kept; the cutoff-h2 t3 review finding)
-        self.assertTrue(_leaks("s", o, c, False, set()))
-        self.assertTrue(_leaks("s", o, c, False, {("f:%7", 1)}))
-        # through compare: no sample caps the loop, so the kept i1 is a leak
-        r = compare(self.ours(lambda a, b: [self.leak(9, 0, "i1", "garbage")]), self.c_side(rec), QKEY, "c")
-        self.assertFalse(r.equal)
-        r = compare(self.ours(lambda a, b: [self.leak(9, 0, "i1", "garbage")]), self.c_side(), QKEY, "c")
-        self.assertFalse(r.equal)
+        self.assertTrue(_leaks("s", o, c, False))
+        self.assertEqual(_leaks("s", o, c, True), [])   # a cut sample: activations past the cut are not recorded
+        for cs in (self.c_side(rec), self.c_side()):
+            self.assertTrue(compare(self.ours(lambda a, b: [self.leak(9, 0, "i1", "a_K")]), cs, QKEY, "c").equal)
+            self.assertFalse(compare(self.ours(lambda a, b: [self.leak(9, 0, "i1", "garbage")]), cs, QKEY, "c").equal)
 
 
 class FpModes(unittest.TestCase):
@@ -1024,9 +1024,10 @@ class AKRule(unittest.TestCase):
                                  measured=meas, rotations=rots, kept=None, clean=None, violations=[]))
         return out
 
-    def ours(self, T, ak=None, fire=None, extra=None, ret=None, measure=False, with_ak=True):
+    def ours(self, T, ak=None, fire=None, extra=None, ret=None, measure=False, with_ak=True, ak_role="a_K"):
         """ak[s]: a_K's value (default T[s] > K); fire(j, s): trip j's phase fires (default j <= T[s]);
-        with_ak False: no a_K rail is kept (a loop no sample caps, cq-tt2j)."""
+        with_ak False: no a_K rail is kept (a loop no sample caps, cq-tt2j); ak_role: the exit role the runtime gives
+        it (a_K when run.kept_ak_module identifies it structurally, cq-1leyz)."""
         out = []
         for s in range(4):
             a_k = (T[s] > self.K) if ak is None else ak[s]
@@ -1035,7 +1036,7 @@ class AKRule(unittest.TestCase):
                 on = (j <= T[s]) if fire is None else fire(j, s)
                 rots.append(ph(20 + j, on, 0.5))
             rots.append(ry(1, 2.0))
-            kept = [keep(1, s, "i8"), keep(9, int(a_k), "i1", "garbage")][:2 if with_ak else 1]
+            kept = [keep(1, s, "i8"), keep(9, int(a_k), "i1", ak_role)][:2 if with_ak else 1]
             meas = []
             if measure:
                 kept[0] = keep(1, s, "i8", "measured")
@@ -1073,7 +1074,7 @@ class AKRule(unittest.TestCase):
             out = []
             for s in range(4):
                 rots = [ry(1, 1.0)] + [ph(20 + j, j <= T[s], angle) for j in range(self.K, 0, -1)] + [ry(1, 2.0)]
-                out.append(run("o", s, rots, [keep(1, s, "i8"), keep(9, int(T[s] > self.K), "i1", "garbage")],
+                out.append(run("o", s, rots, [keep(1, s, "i8"), keep(9, int(T[s] > self.K), "i1", "a_K")],
                                outputs={"ret": self.ret(min(T[s], self.K)), "stdout": "", "exit": 0}))
             return out
         self.check(ours(-0.5), c, True)
@@ -1100,8 +1101,8 @@ class AKRule(unittest.TestCase):
 
     def test_uncapped_compared_fully(self):
         self.check(self.ours(self.LEQ, with_ak=False), self.c_side(self.LEQ), True)
-        # an a_K kept for a loop no sample caps: rule 14 keeps none when B <= K (cq-tt2j, the t3 finding)
-        self.check(self.ours(self.LEQ), self.c_side(self.LEQ), False, "a leak; cq-tt2j")
+        # an i1 rail live where no sample is cut that is not the structural a_K (cq-1leyz) is a leak (cq-tt2j)
+        self.check(self.ours(self.LEQ, ak_role="garbage"), self.c_side(self.LEQ), False, "a leak; cq-tt2j")
         # every clause still decides: the return, a trip's rotation, the post-loop rotation
         self.check(self.ours(self.LEQ, ret=lambda s: 7, with_ak=False), self.c_side(self.LEQ), False, "returns")
         self.check(self.ours(self.LEQ, fire=lambda j, s: j <= min(self.LEQ[s], 2), with_ak=False),
@@ -1272,22 +1273,28 @@ class Rule2Measure(unittest.TestCase):
     y = b), i8. C: if (x > 0) measure y; then measure x. Ours measures y unconditionally, then x."""
 
     def c(self, build=None):
+        """C sites f:1 (y) and f:2 (x); where a = 0 the quantum branch on x skips f:1 before any C measurement (rulings
+        Q3 part 2, 306c16039: outputs["skips"], each measurement's site "cs")."""
         def meas(a, b):
-            return ([{"h": None, "w": "i8", "v": hex(b)}] if a else []) + [{"h": None, "w": "i8", "v": hex(a)}]
+            return ([{"h": None, "w": "i8", "v": hex(b), "cs": "f:1"}] if a else []) + \
+                [{"h": None, "w": "i8", "v": hex(a), "cs": "f:2"}]
+        skips = (lambda a: [] if a else [{"n": 0, "q": True, "s": ["f:1"], "e": 0}]) if build is None else (lambda a: [])
         build = build or meas
         return [RunResult(side="c", sample={"call": 0, "args": [s & 1, s >> 1]},
-                          outputs={"ret": [], "end": "ret", "loops": []}, measured=build(s & 1, s >> 1),
-                          rotations=[], kept=None, clean=None, violations=[]) for s in range(4)]
+                          outputs={"ret": [], "end": "ret", "loops": [], "skips": skips(s & 1), "entered": ["f"]},
+                          measured=build(s & 1, s >> 1), rotations=[], kept=None, clean=None, violations=[])
+                for s in range(4)]
 
     def ours(self, meas=None):
-        """meas(a, b) -> [(h, value)] in order; default [(2, b), (1, a)]."""
+        """meas(a, b) -> [(h, value)] in order; default [(2, b), (1, a)]. Rail h is measured at our site f:6+h."""
         meas = meas or (lambda a, b: [(2, b), (1, a)])
         out = []
         for s in range(4):
             a, b = s & 1, s >> 1
             ms = meas(a, b)
             kept = [keep(h, v, "i8", "measured") for h, v in ms]
-            out.append(run("o", s, [], kept, measured=[{"h": h, "w": "i8", "v": hex(v)} for h, v in ms]))
+            out.append(run("o", s, [], kept, outputs={"entered": ["f"]},
+                           measured=[{"h": h, "w": "i8", "v": hex(v), "fn": "f", "site": 6 + h} for h, v in ms]))
         return out
 
     def check(self, ours, c, equal, needle=None):
@@ -2022,7 +2029,7 @@ class RailSizedAllocation(unittest.TestCase):
 
     def run_(self, flag):
         rule = LeakRule()
-        o = rule.ours(lambda a, b: [rule.leak(9, flag(a, b), "i1", "garbage")] if flag else [])
+        o = rule.ours(lambda a, b: [rule.leak(9, flag(a, b), "i1", "n>K2")] if flag else [])   # role n>K2: cq-0ldab
         c = rule.c_side()
         return o, [dataclasses.replace(r, outputs=dict(r.outputs, k2=[[9000 if s & 1 else 8, 4096]])) for s, r in enumerate(c)]
 
@@ -2116,15 +2123,15 @@ class KeptRows(unittest.TestCase):
         from cqcheck.compare import _leaks
         rec = [{"loop": "f:%7", "act": a, "n": 2, "capped": False} for a in range(3)]
         c = LeakRule().c_side(rec)[0]
-        rows = [{"h": 20, "n": 5, "step": 3, "w": "i1", "v": "0x1", "role": "garbage", "known": False},
+        rows = [{"h": 20, "n": 3, "step": 3, "w": "i1", "v": "0x1", "role": "a_K", "known": False},
+                {"h": 29, "n": 2, "step": 3, "w": "i1", "v": "0x1", "role": "garbage", "known": False},
                 {"h": 21, "n": 4, "step": 3, "w": "i64", "v": "0x7", "role": "garbage", "known": False},
                 {"h": 22, "n": 9, "step": 3, "w": "i32", "v": "0x2", "role": "store_kept", "known": False}]
-        caps = {("f:%7", a) for a in range(3)}
         for kept in (rows, self.rails(rows)):
             o = run("o", 0, [], kept)
-            got = _leaks("s", o, c, False, caps)
+            got = _leaks("s", o, c, False)
             self.assertEqual(len(got), 1)
-            self.assertIn("leaves 6 rail(s)", got[0])           # 2 of the 5 i1 rails past the 3 a_K, the 4 i64
+            self.assertIn("leaves 6 rail(s)", got[0])           # the 2 garbage i1 rails (not the 3 a_K), the 4 i64
             self.assertIn("29 (i1 = 0x1, garbage)", got[0])
             self.assertNotIn("20 (i1", got[0])
 
