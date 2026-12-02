@@ -9,6 +9,8 @@ target triple = "x86_64-apple-macosx16.0.0"
 @PS = internal unnamed_addr constant [3 x [8 x i16]] [[8 x i16] [i16 0, i16 18, i16 27, i16 45, i16 20, i16 38, i16 47, i16 65], [8 x i16] [i16 0, i16 2, i16 4, i16 6, i16 8, i16 10, i16 12, i16 14], [8 x i16] [i16 0, i16 9, i16 9, i16 18, i16 1, i16 10, i16 10, i16 19]], align 16
 @D1 = internal unnamed_addr constant [6 x i8] c"\05\10\10\13\1E\14", align 1
 @D0 = internal unnamed_addr constant [6 x i8] c"\00\00\03\09\0A\F6", align 1
+@WB = internal unnamed_addr constant [8 x i8] c"\03\05\07\0B\0D\11\13\17", align 1
+@WE = internal unnamed_addr constant [6 x i8] c"\03\05\07\0B\0D\11", align 1
 
 ; Function Attrs: nounwind ssp uwtable
 define zeroext i8 @tb_one() local_unnamed_addr #0 {
@@ -255,6 +257,141 @@ define zeroext i8 @tb_sel() local_unnamed_addr #0 {
 ; Function Attrs: mustprogress nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare double @llvm.fmuladd.f64(double, double, double) #5
 
+; Function Attrs: nounwind ssp uwtable
+define zeroext i8 @tb_bound() local_unnamed_addr #0 {
+  %1 = alloca [3 x i8], align 1
+  call void @llvm.lifetime.start.p0(i64 3, ptr nonnull %1) #7
+  call void @llvm.memset.p0.i64(ptr noundef nonnull align 1 dereferenceable(3) %1, i8 0, i64 3, i1 false)
+  br label %17
+
+2:                                                ; preds = %17
+  %3 = load i8, ptr %1, align 1, !tbaa !9, !range !11, !noundef !12
+  %4 = getelementptr inbounds i8, ptr %1, i64 1
+  %5 = load i8, ptr %4, align 1, !tbaa !9, !range !11, !noundef !12
+  %6 = trunc nuw i8 %5 to i1
+  %7 = select i1 %6, i8 2, i8 0
+  %8 = or disjoint i8 %7, %3
+  %9 = getelementptr inbounds i8, ptr %1, i64 2
+  %10 = load i8, ptr %9, align 1, !tbaa !9, !range !11, !noundef !12
+  %11 = trunc nuw i8 %10 to i1
+  %12 = select i1 %11, i8 4, i8 0
+  %13 = or disjoint i8 %8, %12
+  %14 = zext nneg i8 %13 to i64
+  %15 = getelementptr inbounds [8 x i8], ptr @WB, i64 0, i64 %14
+  %16 = load i8, ptr %15, align 1, !tbaa !6
+  br label %34
+
+17:                                               ; preds = %0, %17
+  %18 = phi i64 [ 0, %0 ], [ %27, %17 ]
+  %19 = getelementptr inbounds [3 x i8], ptr %1, i64 0, i64 %18
+  %20 = load i8, ptr %19, align 1, !tbaa !9, !range !11, !noundef !12
+  %21 = trunc nuw i8 %20 to i1
+  %22 = trunc nuw nsw i64 %18 to i32
+  %23 = uitofp nneg i32 %22 to double
+  %24 = tail call double @llvm.fmuladd.f64(double %23, double 1.000000e-01, double 3.000000e-01)
+  %25 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %21, double noundef %24) #6
+  %26 = zext i1 %25 to i8
+  store i8 %26, ptr %19, align 1, !tbaa !9
+  %27 = add nuw nsw i64 %18, 1
+  %28 = icmp eq i64 %27, 3
+  br i1 %28, label %2, label %17, !llvm.loop !23
+
+29:                                               ; preds = %34
+  %30 = sub i8 0, %16
+  %31 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %30) #7
+  %32 = trunc i32 %42 to i8
+  %33 = add i8 %31, %32
+  call void @llvm.lifetime.end.p0(i64 3, ptr nonnull %1) #7
+  ret i8 %33
+
+34:                                               ; preds = %2, %34
+  %35 = phi i64 [ 0, %2 ], [ %43, %34 ]
+  %36 = phi i32 [ 0, %2 ], [ %42, %34 ]
+  %37 = getelementptr inbounds [3 x i8], ptr %1, i64 0, i64 %35
+  %38 = load i8, ptr %37, align 1, !tbaa !9, !range !11, !noundef !12
+  %39 = trunc nuw i8 %38 to i1
+  %40 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %39) #7
+  %41 = zext i1 %40 to i32
+  %42 = add nuw nsw i32 %36, %41
+  %43 = add nuw nsw i64 %35, 1
+  %44 = icmp eq i64 %43, 3
+  br i1 %44, label %29, label %34, !llvm.loop !24
+}
+
+; Function Attrs: nounwind ssp uwtable
+define zeroext i8 @tb_narrow() local_unnamed_addr #0 {
+  %1 = alloca [3 x i8], align 1
+  call void @llvm.lifetime.start.p0(i64 3, ptr nonnull %1) #7
+  call void @llvm.memset.p0.i64(ptr noundef nonnull align 1 dereferenceable(3) %1, i8 0, i64 3, i1 false)
+  br label %15
+
+2:                                                ; preds = %15
+  %3 = load i8, ptr %1, align 1, !tbaa !9, !range !11, !noundef !12
+  %4 = getelementptr inbounds i8, ptr %1, i64 1
+  %5 = load i8, ptr %4, align 1, !tbaa !9, !range !11, !noundef !12
+  %6 = shl nuw nsw i8 %5, 1
+  %7 = or disjoint i8 %6, %3
+  %8 = getelementptr inbounds i8, ptr %1, i64 2
+  %9 = load i8, ptr %8, align 1, !tbaa !9, !range !11, !noundef !12
+  %10 = shl nuw nsw i8 %9, 2
+  %11 = or disjoint i8 %7, %10
+  %12 = zext nneg i8 %11 to i64
+  %13 = getelementptr inbounds [8 x i8], ptr @WB, i64 0, i64 %12
+  %14 = load i8, ptr %13, align 1, !tbaa !6
+  br label %32
+
+15:                                               ; preds = %0, %15
+  %16 = phi i64 [ 0, %0 ], [ %25, %15 ]
+  %17 = getelementptr inbounds [3 x i8], ptr %1, i64 0, i64 %16
+  %18 = load i8, ptr %17, align 1, !tbaa !9, !range !11, !noundef !12
+  %19 = trunc nuw i8 %18 to i1
+  %20 = trunc nuw nsw i64 %16 to i32
+  %21 = uitofp nneg i32 %20 to double
+  %22 = tail call double @llvm.fmuladd.f64(double %21, double 1.000000e-01, double 3.000000e-01)
+  %23 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %19, double noundef %22) #6
+  %24 = zext i1 %23 to i8
+  store i8 %24, ptr %17, align 1, !tbaa !9
+  %25 = add nuw nsw i64 %16, 1
+  %26 = icmp eq i64 %25, 3
+  br i1 %26, label %2, label %15, !llvm.loop !25
+
+27:                                               ; preds = %32
+  %28 = sub i8 0, %14
+  %29 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %28) #7
+  %30 = trunc i32 %40 to i8
+  %31 = add i8 %29, %30
+  call void @llvm.lifetime.end.p0(i64 3, ptr nonnull %1) #7
+  ret i8 %31
+
+32:                                               ; preds = %2, %32
+  %33 = phi i64 [ 0, %2 ], [ %41, %32 ]
+  %34 = phi i32 [ 0, %2 ], [ %40, %32 ]
+  %35 = getelementptr inbounds [3 x i8], ptr %1, i64 0, i64 %33
+  %36 = load i8, ptr %35, align 1, !tbaa !9, !range !11, !noundef !12
+  %37 = trunc nuw i8 %36 to i1
+  %38 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %37) #7
+  %39 = zext i1 %38 to i32
+  %40 = add nuw nsw i32 %34, %39
+  %41 = add nuw nsw i64 %33, 1
+  %42 = icmp eq i64 %41, 3
+  br i1 %42, label %27, label %32, !llvm.loop !26
+}
+
+; Function Attrs: nounwind ssp uwtable
+define zeroext i8 @tb_extent() local_unnamed_addr #0 {
+  %1 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext 0, double noundef 1.000000e+00) #6
+  %2 = zext i8 %1 to i64
+  %3 = getelementptr inbounds [6 x i8], ptr @WE, i64 0, i64 %2
+  %4 = load i8, ptr %3, align 1, !tbaa !6
+  %5 = sub i8 0, %4
+  %6 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %1) #7
+  %7 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %5) #7
+  %8 = add i8 %7, %6
+  ret i8 %8
+}
+
+declare zeroext i8 @cq_theta_ui8(i8 noundef zeroext, double noundef) local_unnamed_addr #3
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { mustprogress nocallback nofree nounwind willreturn memory(argmem: write) }
@@ -287,7 +424,11 @@ attributes #8 = { noduplicate nounwind }
 !16 = !{!"llvm.loop.mustprogress"}
 !17 = !{!"llvm.loop.unroll.disable"}
 !18 = distinct !{!18, !16, !17}
-!19 = !{i64 2147535525}
-!20 = !{i64 2147535581}
+!19 = !{i64 2147536908}
+!20 = !{i64 2147536964}
 !21 = distinct !{!21, !16, !17}
 !22 = distinct !{!22, !16, !17}
+!23 = distinct !{!23, !16, !17}
+!24 = distinct !{!24, !16, !17}
+!25 = distinct !{!25, !16, !17}
+!26 = distinct !{!26, !16, !17}

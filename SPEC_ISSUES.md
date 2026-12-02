@@ -43,12 +43,22 @@ Entry format:
   carried chain's intermediate value that is read only as the other operand of an update of another chain cleaned per
   trip counts as uncomputed in its trip (CR text already says so: "a reader of a value between two of them reads the
   rail and is uncomputed before the next gate"); the pass needed it for the lookup's index.
+  cq-jms5y: the bound also comes from LLVM's known bits (a bool load's `!range`, a `shl`), and from the global's extent
+  when the gep is `inbounds` and every other index a literal: an index whose access leaves the object is outside the
+  domain (CLAUDE.md "Domain"), so k = ceil(log2(last + 1)), last the largest index whose access lies inside the object
+  (the object's extent, not the dimension's: an inner index past its row that lands inside the object stays in the
+  domain); entries past the object are 0, never read. Where no bound below the index type is proven (k = 8 at an i8
+  index into a table of 256 or more), the decode is still taken: measured at k = 8 (256-entry u8 table, quantum u8
+  index) the decode costs t_ops 266, qubits 3300 against the bus load's t_ops 516, qubits 2336 (`static` table made
+  bus-resident by a store); T is the cost the goal ranks first, and a bus load at a k-bit index addresses at least the
+  same 2^k cells, so the decode is the cheaper whenever k <= 8. Above 8 bits the bus load stays.
   CR text needed: in rule 20, a row or clause "a load from a constant global at a quantum index of k significant bits is
   the unary-iteration lookup above, no bus access", and QROM removed from §0's retired list (or this construction named
   as not QROM).
 - Evidence: lut3_8_prep (repro handover) t_ops 117 -> 95, qubits 174 -> 164; lut3_500_iter t_ops 35638 -> 29458,
-  qubits 4647 -> 2456 (no rail pushed per trip); tests/bus-alloc probes/tables.c (tb_one, tb_two, tb_loop, tb_inv)
-  §6-equal to the C program; 29, 188, 197 §6-equal to their references and C programs.
+  qubits 4647 -> 2456 (no rail pushed per trip); tests/bus-alloc probes/tables.c (tb_one, tb_two, tb_loop, tb_inv,
+  tb_bound, tb_narrow, tb_extent) §6-equal to the C program; 29, 188, 197 §6-equal to their references and C programs.
+  cq-jms5y: `idx ^= x[j] ? 1 << j : 0` over 3 bools indexing a u8[8] 254 -> 6 `and_i1`, qubits 121 -> 81.
 - Bead: cq-xdp8z
 
 ## CR rule 20 Host-resident: a select (or phi) of host-resident constant tables (owner decision 2026-12-02)

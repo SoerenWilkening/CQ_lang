@@ -29,7 +29,8 @@ probes/cell_reader.O1.ll (cq-xdp8z): rule 5's in-place form with changes whose s
 a load copy the next form un-copies only when nothing computed from it is read after the store; §6-equal (`--light`).
 probes/tables.O1.ll (cq-xdp8z, cq-810fs): rule 20 constant tables (SPEC_ISSUES): a load at a quantum index is the unary-
 iteration lookup (and_i1 decode, CNOTs), two tables at one index share it, nothing of it is pushed in a classically
-bounded loop, in a cq_invert region too; a select of two tables at a classical index is the select of host loads; each
+bounded loop, in a cq_invert region too, its index bounded by !range, selects and the table's extent at no invented
+width (cq-jms5y, cq-88mxy); a select of two tables at a classical index is the select of host loads; each
 entry §6-equal (`--light`).
 probes/hostglobal.O1.ll (cq-q4yi5): rule 20 (c), an internal non-constant global filled by plain stores is host-resident
 (a classical angle, no bus access); a rail stored into one, a store under a quantum predicate, or a store in a _ctl clone
@@ -195,11 +196,16 @@ CELL = {
 CELL_READER = {"cr_reader": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", DECODE := r"@cq_template_and_i1\("],
                              [r"@cqrt_qram_load_i8\("])}   # T[idx]: the constant-table lookup (cq-xdp8z), no bus load
 # cq-xdp8z, cq-810fs (SPEC_ISSUES: rule 20 constant tables): entry -> (must, must not) in its lowered body.
+SEVEN_ANDS = r"(?:@cq_template_and_i1\((?:.|\n)*?){7}"   # cq-jms5y: more than 2^3 - 2 and_i1, the index not bounded by 8
+NARROW = r"@cq_template_\w+_i[2-7][_(]"                 # cq-88mxy: a template at a width the module has none of
 TABLES = {
     "tb_one": ([DECODE], [r"@cqrt_qram_load_i8\("]),
     "tb_two": ([DECODE], [r"@cqrt_qram_load_i8\("]),
     "tb_loop": ([DECODE], [r"@cqrt_qram_load_i16\(", r"@cqrt_push\(i32 %\d+\)"]),   # trip flags are %from
     "tb_inv": ([DECODE, r"@cqrt_invert_begin\("], [r"@cqrt_qram_load_i8\("]),
+    "tb_bound": ([DECODE], [r"@cqrt_qram_load_i8\(", SEVEN_ANDS]),
+    "tb_narrow": ([DECODE], [r"@cqrt_qram_load_i8\(", SEVEN_ANDS, NARROW]),
+    "tb_extent": ([DECODE], [r"@cqrt_qram_load_i8\(", SEVEN_ANDS]),
     "tb_sel": ([r"@cq_template_select_i8_ll\("], [r"@cqrt_qram_load_i8\(", r"select_i64"]),
 }
 # The callees of ce_callee at a classical index: rot in place on the cell handle (its _ctl clone controlled), rd and its
