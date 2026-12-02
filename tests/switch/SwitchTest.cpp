@@ -257,7 +257,8 @@ int main() {
     CHECK(M != nullptr, "cannot parse the synthetic module");
     if (M) {
       unsigned n = runModule(*M, "synthetic");
-      CHECK(n == 5, "synthetic quantum switches: " << n);
+      // 5 switches, each in its function's entry, _t and _t_ctl specializations (§1.4 clone table, 10eff1fce)
+      CHECK(n == 15, "synthetic quantum switches: " << n);
       switches += n;
     }
   }
