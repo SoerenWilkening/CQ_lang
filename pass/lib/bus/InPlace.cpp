@@ -827,6 +827,17 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
     return any_of(cc.steps, [&](auto &s) { return s.first == &I; }) ||
            (versionChange(ctx, I) && !changesOnlyDistinct(I, q, Sc));
   };
+  // A step is on the cell from its own position: a bus load of a cell not distinct from the chain's between it and the
+  // step or store that reads it reads the cell's old value in C (ip_read_theta: `r = g[j]` between the cq_theta of g[i]
+  // and its store). shortcut: only a load of the chain cell's own object; another object is taken as distinct, as before
+  // (cell pair `same`: a readonly list pointer); upgrade when a program loads an aliasing other pointer there
+  auto changeEarly = [&](const Instruction &I, const Value *q, const Value *x) {
+    if (auto *L = dyn_cast<LoadInst>(&I); L && !cc.cellOf.count(L) && !hostAccess(ctx, *L) &&
+                                           getUnderlyingObject(L->getPointerOperand()) == getUnderlyingObject(q))
+      return L->isVolatile() || !distinctCells(L->getPointerOperand(), L->getDataLayout().getTypeStoreSize(L->getType()),
+                                               q, Sc, L->getDataLayout());
+    return change(I, q, x);
+  };
   SmallVector<std::pair<const Instruction *, const Instruction *>, 2> loads;   // (first other reader, chain value)
   for (auto &[x, q] : cc.cellOf) {
     if (auto it = cc.start.find(x); it != cc.start.end()) {
@@ -884,7 +895,9 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
       if (ui != &S && !chain.count(ui))
         continue;   // cq-xdp8z: it reads the load taken at the first other reader, the cell need hold x only up to there
       SmallVector<const Instruction *, 4> between;
-      scanBetween(*x, *at, [&](const Instruction &I) { return &I != ui && change(I, q, x); }, between);
+      scanBetween(*x, *at, [&](const Instruction &I) {
+        return &I != ui && (stepOf(x) ? changeEarly(I, q, x) : change(I, q, x));
+      }, between);
       if (!between.empty())
         return false;
     }
