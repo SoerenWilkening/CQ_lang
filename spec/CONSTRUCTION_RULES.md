@@ -68,7 +68,8 @@ example §7 lists as regeneration owed is not normative for the construction it 
   `cqrt_tape_write_str_lit`, `cqrt_tape_str_begin/end`, the `ry_<W>_qangle(A, h)` argument
   order. Memory: per-object buses, `qram_alloc_<W>(n)` with n > 0 or
   W other than i8, `qram_alloc_host_<W>[_s]`, `@g.qram`, `qram_realloc[_unc]`, `qram_size`,
-  `qram_free`, `qram_store*_unc`, the memory mirror, slot arrays, QROM (`cq_template_qrom_load[_s]`),
+  `qram_free`, `qram_store*_unc`, the memory mirror, slot arrays, QROM (`cq_template_qrom_load[_s]`;
+  rule 20's constant-table lookup is §1.2 templates, not this primitive),
   fat pointers, object tables, assigned base addresses, range decoding, bound checks, cell counts,
   the `i32` `_hl` index. Clones: tag, idx, pointee and per-field digits, object-table and
   cell-count parameters, the pointer triple, per-signature variadic clones, `_inv<c>`, `_adj`,
@@ -447,7 +448,10 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    acts on the cell. `<W>` is the `cq_theta`'s own width, not the cell's access type (a `_Bool`
    cell is `qram_swap_i1`, `ry_i1`). A `cq_theta` on the value -O1 forwarded from a store to the
    cell it is stored back through (rule 5 *Readers*; a literal included) is that in-place form
-   on the cell, never a mint. In every other case (the result is not stored, is stored
+   on the cell, never a mint, except where that value is quantum and the store that wrote it is
+   a plain store (no in-place form's and no cell chain's): that store copied the value's rail
+   into the cell, so the `cq_theta` rotates the value's own rail in place (above) and both
+   stores are lowered as written. In every other case (the result is not stored, is stored
    to another cell, or a memory version change lies between the load and the store)
    the rotation acts on the load copy, as the C program says: the copy is a FROZEN register
    from there on (never un-copied, rule 10) and a later store of it is an ordinary kept store
@@ -483,7 +487,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 
 3. **Taint propagation.** Forward over SSA, and through calls per rule 18.
    - *Through memory.* Every load is a bus load and its result is a rail; the exception is a
-     load of a host-resident object (rule 20), which is classical. Nothing is asked about what the cell holds: a
+     load of a host-resident object (rule 20), which is classical, and a constant-table load
+     at a quantum index, which is rule 20's lookup (a rail, no bus access). Nothing is asked about what the cell holds: a
      classical value or a measured outcome that was stored and is loaded again is a rail.
      Over-taint is accepted (§0: such a rail costs no qubit).
    - *Pointers.* A pointer is tainted iff it is computed from a rail, and is then one 64-bit
@@ -503,7 +508,17 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
    if written (an `add`, `sub` or `xor` is the in-place form, its result a plain load before the swap-out). There is no in-place
    template; in-place is reserved for rule 2 (rotation of an existing rail), rule 10 (controlled
    Ry), `xorc` on a basis-state seed, rule 5's in-place form on a memory cell and rule 6's
-   in-place update (`add` and `xor` of a dead value, the core gates `add`, `addc`, `copy`, `xorc`). — 10, 11, 13,
+   in-place update (`add` and `xor` of a dead value, the core gates `add`, `addc`, `copy`, `xorc`).
+   *One-bit test.* A test of one bit of a rail `x` of width W ≥ 2 is no compare
+   template but a sequence of templates into a fresh `i1` rail: `icmp slt x, 0` tests bit W − 1
+   and `icmp sgt x, -1` its complement; `icmp ne (and x, 2^b), 0` tests bit b and `icmp eq (and
+   x, 2^b), 0` its complement; `trunc (lshr x, b) to i1` (b < W) tests bit b. The last two apply
+   when every user of the `and` or `lshr` (its literal the second operand) is such a test in the
+   `and`'s or `lshr`'s own block; the `and` or `lshr` then emits nothing. Bit b is
+   `trunc_<W>_to_i1(x)` for b = 0; `lshr_<W>_hl(x, b)` then `trunc_<W>_to_i1` when W − b ≤ 3;
+   otherwise `and_<W>_hl(x, 2^b)`, `lshr_<W>_hl(·, b)`, `trunc_<W>_to_i1`. A complement adds
+   `xor_i1_hl(bit, 1)` into a further fresh rail, never an in-place `not_i1`. Every rail of the
+   sequence but the last is rule-5 garbage. Example owed (§8). — 10, 11, 13,
    14, 56, 92, 112; 94, 130.
 
 5. **Uncompute spine.** Every rail that is not a user register, a result, a tape/abort rail, an
@@ -624,7 +639,8 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      own position under that position's predicate (two arms rotating one cell under quantum
      predicates are two controlled Ry on the cell, rule 10), when no step of the chain and no
      memory version change of the cell lies between a chain value and its reader (a load is none,
-     nor a change of a distinct cell, below), every path from a chain value that is not a load
+     nor a change of a distinct cell, below; for the other readers below, between the value and
+     the first of them), every path from a chain value that is not a load
      reaches its reader, and no step lies under a branch on a chain value of its trip. The chain
      may start at the value a preceding store wrote to its cell (*Readers*: the interval then runs
      from that store). Another reader of a chain value reads ONE plain load of the cell taken at
@@ -644,7 +660,11 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      template (176, 178, 179, 185); `zext (icmp
      ne x, y)` of two such loads is the step `xor_i1`, so `*p ^= *q` on `_Bool` cells is the form at `i1`.
    - *Readers.* `y` may be the value -O1 forwarded from the preceding store to `p`: each store
-     closes its own form, and the interval then runs from that store. Where `y` is the result
+     closes its own form, and the interval then runs from that store. A form whose first step,
+     or a chain any of whose steps, is a `cq_theta` that reads such a forwarded value unchanged is
+     not taken when the value is quantum and the preceding store is a plain store (no form's and
+     no chain's): the rotation is rule 2's on the value's own rail, and the stores are lowered as
+     written. Where `y` is the result
      of the preceding form it has no rail of its own: before a memory version change in the
      interval the lowered code takes a plain load of `p` as `y`'s copy, the steps act on that
      copy (rule 2) and the store is a kept store. No copy is taken, and the form stands, when
@@ -745,14 +765,22 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
      replaces was (a pure computation on a rail that is dead on every path), and an update
      merged with the old value by a `phi` is the composite case, not this one; inside a
      `cq_invert` region both are the select of an update with the predicate's flag (rule 17).
-     *A select of an update (owner 2026-11-26):* outside a loop, `s = select c, f(y), y` (either
+     *A select of an update (owner 2026-11-26):* outside a loop, or in a loop that has an exit
+     edge and whose exit tests, and those of every loop around it, are classical in every clone of
+     the function but its table clones (rule 14's first case; a table clone, §1.4, takes the same
+     form, the same value), `s = select c, f(y), y` (either
      arm order), `f` the plain `add` or `xor` of `y`, or `sub` with `y` as operand 0 (owner 2026-11-27),
      and a literal or rail `o` that only `s` reads,
      is `s = y + select(c, o, 0)` (`^` for `xor`, `-` for `sub`; the `0` in `y`'s arm's place): the select
      template on `o` (`_ll` for a literal), this clause's gate where its conditions hold, the
-     select's `_unc`. So `if (x) a += 7;` lowers as `a += x ? 7 : 0;` does. A rolled loop's
-     accumulator keeps its merge (rule 14), except a register's inside a `cq_invert` region
-     (rule 17).
+     select's `_unc`. So `if (x) a += 7;` lowers as `a += x ? 7 : 0;` does. In such a loop `f(y)`
+     may also have readers that come before `s` (that dominate it): `s` is then `f(y) − select(c,
+     0, o)` (`+` for `sub`, `^` for `xor`; the `0` in `f(y)`'s arm's place), and `f(y)` and `s`
+     are two updates of one chain, each the in-place gate where the rolled-loop clause below gives
+     one (`rem -= w; …; rem += x ? 0 : w`, which -O1 folds into `u = rem - w`, read by a sign
+     test, and `rem' = select x, u, rem`, is two gates on the carried rail). An accumulator of
+     any other rolled loop keeps its merge (rule 14), except a register's inside a `cq_invert`
+     region (rule 17).
      §6: the old value and its image are ONE rail, so a gate before the update and a gate
      after it act on the same rail (38, 180); a lowering in the older form (two rails, the old
      one freed at `|0⟩`) is not this rule's.
@@ -1206,7 +1234,15 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     o)` of a chain value `y` is ONE core gate on the register's rail when `f` is the plain `add`,
     `xor`, or `sub` with `y` as operand 0, or rule 6's select of such an update, `o` is a literal or
     a rail not computed from `y`'s chain, and `y`'s rail is one the function owns and no seed: rule
-    6's in-place gate, `sub y, o` as `sub_<W>(o, y)` (a literal `addc_<W>(y, −lit)`). Rule 6's
+    6's in-place gate, `sub y, o` as `sub_<W>(o, y)` (a literal `addc_<W>(y, −lit)`). Outside the
+    region's rolled loops an `xor` does not update a rail that is rule-5 garbage (a template result
+    its `_unc` still cleans): unless its other operand is a register it updates, it is a value
+    made in the region (below), and the garbage keeps its `_unc`. An `add` or `sub` of such garbage, and an `xor` a
+    rolled loop of the region carries, is the gate, and the register is kept after the region
+    (below). For §6 rule 6's select of an update is the register's update also where `f(y)` is
+    read before the select: the select's image is the register's and `f(y)` a value made in the
+    region; in a loop where rule 6 makes both the gate (rule 6, *A select of an update*), the two
+    gates leave the same image. Rule 6's
     clean-up point is not asked: the gate is emitted whatever reads the old value later, and the
     image is the register from there on, never uncomputed inside the region. Such an update is the
     gate only when its image reaches the region's `end`: the image is read after the `end`, or it is
@@ -1267,7 +1303,12 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
     after its last reader there, and a reader after the `end` gets the value recomputed after the
     `end` from its pure cone, each value the cone reads bound as it is after the `end` (a register's
     chain value is the register, a register the region rotated is its rail as the replay left it),
-    uncomputed after its last reader as anywhere else. No copy of it is kept across the `end` (§6
+    uncomputed after its last reader as anywhere else. A value a rule-5 cell chain in the region
+    leaves in its cell (one its other readers read as one plain load of the cell), and an in-place
+    form's last value `y'` or its `zext` that its later readers read as the plain load taken after
+    the swap-in (a form with no change in its interval, *Readers*), is a plain load of that cell
+    made again after the `end`, the cell as the replay left it, as a rotated register is its rail;
+    the copy taken in the region is uncomputed inside it like any other. No copy of it is kept across the `end` (§6
     item 1: a leak). What is recomputed is the value's pure cone, a loop in it included: the loop
     runs again after the `end` (forward, its values read in place, then its reverse loop), so its
     gates appear inside the region, replayed reversed, and once more after it. The repeat keeps no
@@ -1484,7 +1525,7 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
 
     - **Every load is a bus load and its result is a rail; every store is a bus store** (the
       exceptions: a host-resident object, below, except as the source of a rule-22 copy into
-      bus memory). `p` is the pointer's run-time `i64`,
+      bus memory; a constant table at a quantum index, below). `p` is the pointer's run-time `i64`,
       spelled `ptrtoint` of the pointer: the instruction for an instruction-valued pointer
       (for a pointer argument at any point that dominates its uses, the position not compared; 206 places it once at function entry, after `__cq_mem()`), the
       constant expression `ptrtoint (ptr @G to i64)` for a global, also inside an `_hl`
@@ -1551,6 +1592,37 @@ Each rule names its witness examples. "Fresh" always means a `|0⟩` rail alloca
       linkage is bus-resident unless (a): another module may store anything into it.
       Rules 23 and 24 each add one case. The bytes of a host-resident object are on
       the bus all the same: an access that reaches them any other way reads HOST cells.
+      *A select of two tables.* A load whose pointer operand is `select c, A, B` with `c`
+      quantum, directly or through one `getelementptr` with untainted indices, or is `select c,
+      (getelementptr A, i…), (getelementptr B, i…)` of one source element type, the same
+      `inbounds` flag and the same untainted indices, where `A` and `B` are globals with
+      `isConstant()`, a definitive initializer and one value type, is `select c, (load A[i…]),
+      (load B[i…])`: two loads of host-resident objects as above and rule 9's select of them (one
+      type: an index valid for one table is valid for the other). A `phi` of such pointers under a
+      quantum branch is to be the same select of the two loads; that construction is owed (§8),
+      and until it is built such a `phi` is rule 21's merge of the addresses and a bus load.
+    - **A constant table at a quantum index.** A load of an integer type T whose pointer operand
+      is a `getelementptr` instruction of result element type T over a global `G` with
+      `isConstant()` and a definitive initializer, with exactly one quantum index `i`, at an array
+      position (not the first index), and every other index classical, makes no bus access when
+      `i` is below 2^k on every path for some k ≤ 8 (k the least such). `i` is below 2^k when it
+      is a literal of at most k significant bits, a value of at most k bits' width, a `zext` or an
+      `lshr` of such a value, an `or` or `xor` of two, an `and` whose second operand is a literal
+      below 2^k, a `select` whose arms are, or a `phi` whose incomings are (a `phi` met again on
+      its own cycle counts as below). Entry `e_v` (v < 2^k) is `G` at `i = v`: a literal where
+      every other index is a literal and the load folds (0 where it reads past the object), else a
+      plain load of `G` (a host-resident object), which needs v below the array's length at `i`'s
+      position; where it is not, the load is the bus load above. The load is the unary-iteration
+      lookup over `i`'s low k bits `b_j = trunc(lshr(i, j))` (`i` read through a `zext` from at
+      least k bits, through a `trunc` to `i8` from more than 8):
+
+          lines(0) = {1}; per bit b_j, per line l: hi = l & b_j, lo = l ^ hi   (from the line 1: hi = b_j, lo = b_j ^ 1)
+          value = XOR over v of select(line_v, e_v, 0)                      (no term for a literal 0 entry)
+
+      built from the `and`, `xor`, `select`, `lshr` and `trunc` templates of §1.2 (2^k − 2
+      `and_i1` in the decode) and uncomputed by rule 5 like any templates; it is no QROM primitive
+      (§0). It is the loaded value: the lines are one-hot. Loads in one block at one index (the
+      same `i` and k) share the lines.
     - **Address arithmetic.** A `getelementptr` with a tainted base or index is 64-bit template
       arithmetic into an address rail: each tainted index brought to `i64` (`sext_<W>_to_i64`
       where -O1 wrote no cast), scaled by `mul_i64_hl(·, size)` (or `shl_i64_hl`; §6 compares
@@ -1999,6 +2071,16 @@ Owed, no source yet. Each fixes the construction its rule names:
 - rule 24: `pthread_join(t, &r)` whose result is read (106 joins with a null result only).
 - rule 24: an observable `volatile` access at an address rail. Rule 26: a `byval`
   copy (with 164). Rule 27: a callback through a declared clone and the table; an `asm` with a quantum operand.
+- rule 2 with rule 5: a `cq_theta` of a quantum value a plain store wrote to the cell it is stored back through.
+- rule 4: one-bit tests of a register (`x < 0`, `x >= 0`, `(x & 2^b) != 0`, `(x & 2^b) == 0`, `(x >> b) & 1`).
+- rule 6: `rem -= w; …; rem += x ? 0 : w` in a loop with a classical trip count (the select of an update read before
+  the select).
+- rule 17: an `xor` of rule-5 garbage made before a region and updated in it; a value a cell chain or an in-place
+  form in a region leaves in its cell, read after the `end`; the select of an update read before the select, in a
+  region's loop.
+- rule 20: a constant table read at a quantum index (the unary-iteration lookup); a load of a `select` of two constant
+  tables under a quantum condition; a load of a `phi` of two constant tables under a quantum branch (construction owed
+  too).
 
 Written 2026-11-05 (flat memory), 195–213: each states its outcome per §5 and has a trace; the rules cite
 them as witnesses. Bus accesses at classical addresses and address rails, store size, pointers in cells:
