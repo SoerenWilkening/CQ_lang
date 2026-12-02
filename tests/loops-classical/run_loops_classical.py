@@ -227,7 +227,9 @@ _PC_MEM = [("frozen", "i32")] + [("store_kept", "i8"), ("tape_slot", "i8")] * 9
 PRED_CLEANUP = {"pc_line": _PC_MEM, "pc_arm": _PC_MEM + [("overtaken", "i1")] * 2}
 R6INPLACE_PROBE = PROBES / "r6_inplace.O1.ll"
 R6INPLACE = {"ip_one": [r"@cqrt_add_i8\("], "ip_chain": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\("],
-             "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("]}
+             "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("],
+             # cq-810fs: rem -= W[i]; …; rem += q ? 0 : W[i], folded by clang into a select of the update: two gates
+             "ip_bare": [r"@cqrt_addc_i8\(", r"@cqrt_add_i8\("]}
 # cq-1arj3 (CR rules 3, 6, 14): a register carried at a wider type (zext on entry, trunc or mask around its updates) is
 # updated in place at its own width: the core gate at i16, no add/sub/zext/trunc template of it.
 NARROW_PROBE = PROBES / "narrow_carried.O1.ll"
