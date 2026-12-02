@@ -43,7 +43,8 @@ STATUS = sub(r"@exit\(i32 noundef 1\)", "@exit(i32 noundef 7)")
 # rule 16's flag gone: fm-rv8's shape, the lowered program runs on and returns where C exits
 NO_FLAG = sub(r"  call void @cqrt_abort_i1\(i32 %\d+\)\n", "")
 # a rail left live on an exit under a quantum condition
-LEAK = sub(r"  call void @cq_template_and_i32_hl_unc\(i32 (%\d+), .*\n  call void @cqrt_free\(i32 \1\)\n", "")
+# (the condition b & 1 is the one-bit test trunc to i1 since 45e31bd9a; its rail is the one left live)
+LEAK = sub(r"  call void @cq_template_trunc_i32_to_i1_unc\(i32 (%\d+), .*\n  call void @cqrt_free\(i32 \1\)\n", "")
 
 
 def REAL(fn):

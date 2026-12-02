@@ -4,7 +4,7 @@
 ; handle field then the flags as its outs.
 ; CHECK g: call fastcc { i32, i32, i32 } @__cq_q_pair_10(i32 %{{x}}, double %{{c}}, i32 %{{m}}, i32 %{{f}})
 ; CHECK g: extractvalue { i32, i32, i32 } %{{r}}, 2
-; CHECK g: call void @__cq_q_pair_10_unc(i32 %{{a}}, i32 %{{b}}, i32 %{{n}}, i32 %{{x}}, double %{{c}}, i32 %{{m}}, i32 %{{f}})
+; CHECK g: call fastcc void @__cq_q_pair_10_unc(i32 %{{a}}, i32 %{{b}}, i32 %{{n}}, i32 %{{x}}, double %{{c}}, i32 %{{m}}, i32 %{{f}})
 ; CHECK __cq_q_pair_10: ret { i32, i32, i32 }
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx16.0.0"

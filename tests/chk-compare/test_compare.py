@@ -1199,6 +1199,20 @@ class AbortRule(unittest.TestCase):
     def test_dropped_abort_flag_rejected(self):
         self.check(self.ours(drop=True), self.c(), False, "no kept abort flag")
 
+    def test_host_exit_under_quantum_condition_leaks_i1(self):
+        # pred_host_end REAL: ours makes C's exit(1) itself under the quantum condition x == 3, the condition's i1 rail
+        # live. Ours ended where C did, so no activation past the C end can account for a garbage i1: a leak.
+        def mine(cond):
+            out = self.ours(drop=True)
+            o = out[self.END]
+            out[self.END] = dataclasses.replace(o, rotations=o.rotations[:1], measured=[], outputs={"host_end": 1},
+                                                kept=[keep(1, self.END, "i8")] + ([keep(10, 1, "i1", "garbage")] if cond else []))
+            return out
+        c = self.c("noreturn:exit")
+        c[self.END] = dataclasses.replace(c[self.END], outputs=dict(c[self.END].outputs, exit_status=1))
+        self.check(mine(False), c, True)
+        self.check(mine(True), c, False, "a leak")
+
     def test_zero_abort_flag_rejected(self):
         self.check(self.ours(flag=lambda s: 0), self.c(), False, "no kept abort flag")
 

@@ -2734,8 +2734,8 @@ def _walk_meas_tree(t: str, taken: Dict[Any, Any]) -> Optional[str]:
 def ctl_measures_module(text: str) -> str:
     """Rule 19: inside a _ctl clone a cq_measure is a controlled copy, measured whatever the predicate; where
     it reads 0 the predicate may be 0 and the C program never reached it (compare._meas_options). Each such
-    measurement names its rail to the trace. Any other measurement names the C function it lies in: rule 2 runs an
-    arm's measurement unconditionally in that function, so the input must enter it (compare._meas_extra)."""
+    measurement names its rail to the trace. Every measurement names the C function it lies in and its site: rule 2
+    runs an arm's measurement unconditionally in that function, so the input must enter it (compare._meas_extra)."""
     out = []
     fns: Dict[str, int] = {}
     in_ctl = used = False
@@ -2759,6 +2759,10 @@ def ctl_measures_module(text: str) -> str:
         if m and in_ctl:
             out.append(f"{m.group(1)}call void @cqd_out_ctl_measure(i32 {m.group(2)})")
             used = True
+            # rule 2 inside the clone: one reading non-zero in an arm the C run skipped by a quantum condition is accepted
+            # through its site like any other (compare._meas_extra; calls.probes ctl_measure_arm)
+            if fn:
+                out.append(f"{m.group(1)}call void @cqd_out_meas_fn(ptr @.cqd.fn.{fns.setdefault(fn, len(fns))}, i32 {sites.get(ln_i, -1)})")
         elif m and fn:
             for ln, _, chained in chains.get(ln_i, ()):
                 out.append(f"{m.group(1)}call void @cqd_out_meas_chain(i32 {ln}, i32 {int(chained)})")

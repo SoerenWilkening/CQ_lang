@@ -4,8 +4,8 @@
 For probes/conc.O1.ll and probes/setjmp.O1.ll it checks, and fails on:
   - cq-lower (with its built-in structural verifier) exits 0, and plain cq-verify accepts the output;
   - p_vol_internal drops `volatile` (an unobservable access is the plain one), while
-    p_vol_observable puts both volatile accesses to @obs_counter on the bus (cq-6b2i1) and p_atomic_classical is a bus store and load of the non-constant global (rules 20, 24: an atomic access is
-    the ordinary access);
+    p_vol_observable puts both volatile accesses to @obs_counter on the bus (cq-6b2i1) and p_atomic_classical's atomic store and load of its internal global stay host accesses (rules 20 (c), 24: an
+    atomic access is the ordinary access, and the global is host-resident);
   - every entry is §6-equal to its own C program (`python3 -m cqcheck user`, the C oracle).
 ERRORS (probes that must make cq-lower exit non-zero with a named message) is empty since cq-lyzw.
 p_sj_* (setjmp.O1.ll) are 101's construction (rule 24's one pairing by operand): a longjmp is an escaped
@@ -75,22 +75,28 @@ _NOVOLFX = r"volatile"   # no plain volatile access and no `volatile_store`/`vol
 _THR = r'call [^\n]*@(pthread_|"\\01_pthread_)'   # rule 24: no thread call is left
 # Rule 27 root lists (-cq-roots, and CQ_ROOTS_EXTRA for the checker's stand-in) per module.
 ROOTS = {"conc_threads_rt.O1.ll": ["ext_job"], "decl_ret.O1.ll": ["ext_job"]}
+# Rules 5, 20 (cea271425, cq-iyl1a): at a classical address the in-place form and a load whose copy would be undone act
+# on the cell handle: op's gate right after a cqrt_cell_<w> of addr ("" any address)
+_CELL = lambda w, addr, op: (r"(%\d+) = call i32 @cqrt_cell_" + w + r"\([^\n]*" + addr + r"[^\n]*\n\s*call void @cqrt_" + op
+                             + "_" + w + r"\(i32 \1")
 # entry -> (regex that must match its body, regex that must not)
 SHAPES = {"p_vol_internal": (None, r"volatile"),
           "p_vol_observable": (r"cqrt_qram_load_i32_hl\([^\n]*@obs_counter[\s\S]*cqrt_qram_store_i32_hl\([^\n]*@obs_counter",
                                r"volatile"),
-          "p_atomic_classical": (r"cqrt_qram_store_i32_hl\([^\n]*@acell[\s\S]*cqrt_qram_load_i32_hl\([^\n]*@acell",
-                                 r"load atomic|store atomic"),   # rules 20, 24
+          # rules 20 (c), 24: acell is host-resident (24cdcb35e), its atomic accesses the host's ordinary ones
+          "p_atomic_classical": (r"store atomic i32 %\d+, ptr @acell[\s\S]*load atomic i32, ptr @acell",
+                                 r"cqrt_\w+\([^\n]*@acell"),
           "p_vol_local": (None, r"volatile"),
-          "p_atomic_rmw": (r"cqrt_qram_swap_i32", r"atomicrmw"),
-          "f_add_cells": (None, None), "f_old": (r"cqrt_qram_swap_i32_hl", None), "f_new": (r"cqrt_qram_swap_i32_hl", None),
-          "f_chain": (r"cqrt_qram_swap_i32_hl", None), "f_ends": (r"cqrt_qram_swap_i32_hl", None),
-          "f_under": (r"cqrt_qram_swap_i32_hl_controlled", None), "f_select": (r"cq_template_select_i32", None),
-          "f_bool": (r"cqrt_qram_swap_i1_hl", None), "f_fneg": (r"cqrt_qram_swap_f64_hl", None), "f_fwd": (None, None),
+          "p_atomic_rmw": (_CELL("i32", "", "addc"), r"atomicrmw"),
+          "f_add_cells": (None, None), "f_old": (_CELL("i32", "@g1", "addc"), None), "f_new": (_CELL("i32", "@g2", "ry") + r"[^\n]*\n\s*call void @cqrt_xorc_i32\(i32 \1", None),
+          "f_chain": (r"cqrt_qram_swap_i32_hl", None), "f_ends": (_CELL("i32", "@g2", "addc"), None),
+          "f_under": (r"cqrt_qram_swap_i32_hl\([^\n]*@g1[\s\S]*cq_template_select_i32\([\s\S]*cqrt_qram_swap_i32_hl\([^\n]*@g1",
+                      r"cqrt_qram_swap_\w*_controlled"), "f_select": (r"cq_template_select_i32", None),
+          "f_bool": (_CELL("i1", "@b2", "xorc"), None), "f_fneg": (r"cqrt_qram_swap_f64_hl", None), "f_fwd": (None, None),
           "p_join_result": (r"call i32 @job\(", _THR),
           "p_rmw_qram": (r"cqrt_qram_swap_i32\(i32 %\d+, i32 %\d+, i32 %\d+\)[\s\S]*cqrt_qram_store_i32\(", r"atomicrmw|cmpxchg"),
           "p_runtime_routine": (r"@__cq_clone_at\(", _THR),   # a bus load is a rail: an address rail
-          "p_vol_atomic": (r"cqrt_qram_store_i32_hl\([^\n]*@vcell[\s\S]*cqrt_qram_load_i32_hl\([^\n]*@vcell", r"volatile"),
+          "p_vol_atomic": (r"cqrt_qram_store_i32_hl\([^\n]*@vcell[\s\S]*cqrt_cell_i32\([^\n]*@vcell", r"volatile"),
           "p_sj_scalar": _SJ, "p_sj_void": _SJ, "p_sj_classical": _SJ, "p_sj_qarm": _SJ,
           "vol_quantum_observable": (r"cqrt_qram_store_i32_hl\([^\n]*@sink", _NOVOLFX),
           "p_vol_obs_pred": (r"cqrt_qram_store_i32_hl_controlled\([^\n]*@sink", _NOVOLFX),
@@ -98,18 +104,18 @@ SHAPES = {"p_vol_internal": (None, r"volatile"),
           "p_vol_rail_store": (r"cqrt_qram_store_i32\(", _NOVOLFX),
           "p_vol_rail_load": (r"cqrt_qram_load_i32\(", _NOVOLFX),
           "p_vol_local_rail": (r"cqrt_qram_store_i32\(", _NOVOLFX),
-          "v1": (None, _NOVOLFX), "v2": (r"cqrt_qram_load_i32_hl\([^\n]*@g2", _NOVOLFX),
+          "v1": (None, _NOVOLFX), "v2": (r"cqrt_cell_i32\([^\n]*@g2", _NOVOLFX),
           "v3": (r"cqrt_qram_store_i32_hl\([^\n]*@g3[\s\S]*cqrt_qram_store_i32_hl\([^\n]*@g3", _NOVOLFX),
-          "vl1": (r"cqrt_qram_store_i32_hl\([^\n]*@gv1[\s\S]*cqrt_qram_load_i32_hl\([^\n]*@gv1", _NOVOLFX),
-          "vl3": (None, _NOVOLFX), "vl5": (r"cqrt_qram_load_i32_hl\([^\n]*@gv5", _NOVOLFX),
-          # rule 24: at a classical address under a quantum predicate the load is not `_controlled`, nor is its un-copy
-          "vp_host": (r"cqrt_qram_load_i32_hl\([^\n]*@gp[\s\S]*cqrt_qram_load_i32_hl_unc\(", _NOVOLFX + r"|qram_load_i32_hl_controlled"),
+          "vl1": (r"cqrt_qram_store_i32_hl\([^\n]*@gv1[\s\S]*cqrt_cell_i32\([^\n]*@gv1", _NOVOLFX),
+          "vl3": (None, _NOVOLFX), "vl5": (r"cqrt_cell_i32\([^\n]*@gv5", _NOVOLFX),
+          # rule 24: at a classical address under a quantum predicate the load is not `_controlled`: the cell itself
+          "vp_host": (r"cqrt_cell_i32\([^\n]*@gp", _NOVOLFX + r"|qram_load_i32_hl_controlled|cqrt_\w+_controlled\([^\n]*@gp"),
           "vp_quantum": (r"cqrt_qram_load_i32_hl\([^\n]*@gq[\s\S]*cqrt_qram_store_i32_hl_controlled\([^\n]*@gq",
                          _NOVOLFX + r"|qram_load_i32_hl_controlled"),
           "vp_ctl": (None, _NOVOLFX),
           "vp_rail": (r"cqrt_qram_load_i32_controlled\([\s\S]*cqrt_qram_store_i32_controlled\(", _NOVOLFX),
           "vs_pred": (r"cqrt_qram_store_i32_hl_controlled\([^\n]*@gs", _NOVOLFX),
-          "vc": (r"cqrt_qram_load_i32_hl\(", _NOVOLFX),
+          "vc": (r"cqrt_cell_i32\(", _NOVOLFX),
           "p_rmw_fat": (None, r"atomicrmw|cmpxchg"), "p_cas_fat": (None, r"atomicrmw|cmpxchg"),
           "p_sjh_local": (r"call i32 @setjmp\(", None), "p_sjh_two": (r"call i32 @setjmp\(ptr[^\n]*@twice", None),
           "p_sjh_pred": (r"call i32 @setjmp\([\s\S]*cqrt_abort_i1\(", r"call [^\n]*@longjmp\("),

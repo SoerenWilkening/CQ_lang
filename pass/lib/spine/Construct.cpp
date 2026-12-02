@@ -2099,8 +2099,9 @@ void Walker::emitTerminator(BasicBlock *b) {
     // CR rule 16 noreturn (cq-euke1): under a quantum predicate the `unreachable` after the noreturn call (lowered to
     // abort_i1 of the predicate) is a return of zero-valued results, built as the return of a zero of the C return type
     // (a stand-in placed before t in the original block for the walk, removed after): the run goes on where the flag
-    // reads 0. Owner ruling 2026-11-14 Q1: with no quantum predicate (the call under a true seed) it stays.
-    if (ctx.T.controlTainted(b, ctx.S)) {
+    // reads 0. Owner ruling 2026-11-14 Q1: with no quantum predicate (the call under a true seed) it stays. A _ctl
+    // clone's every block runs under its quantum control (p22b: die_code's classical arms in die_code_ctl).
+    if (ctx.T.controlTainted(b, ctx.S) || ctx.S.ctl) {
       Type *RT = sh.orig->getReturnType();
       ReturnInst *z = ReturnInst::Create(b->getContext(), RT->isVoidTy() ? nullptr : Constant::getNullValue(RT),
                                          t->getIterator());

@@ -1,10 +1,13 @@
 ; cq-a63l (CR rule 23 at f684858, cq-hzji): feenableexcept/fedisableexcept are not C17 and have no musl
-; body: rule 27 callees (a declared clone when handed a quantum argument), never rule 23 state; the
+; body, never rule 23 state: with no root list a host call (rule 16), an effect entry on the tape with its argument
+; a field (a rule 27 declared clone only on a root list); the
 ; quantum flags after a classical feenableexcept are the ordinary rule 23 construction. Source:
 ; trap_enable_rule27.c (clang 19.1.7 -O1).
-; CHECK traps_then_flags: tail call i32 @feenableexcept(i32 noundef 4)
+; CHECK traps_then_flags: call void @cqrt_tape_write_i32_lit(i32 %{{t}}, i32 4)
+; CHECK traps_then_flags: call void @cqrt_tape_effect_controlled(i32 %{{s}}, i32 %{{t}}, ptr @.cq.effect.feenableexcept, i32 1)
 ; CHECK traps_then_flags: call i32 @cq_template_fdiv_f64_hl_rm_exc(
-; CHECK trap_quantum_arg: call i32 @__cq_q_feenableexcept_1(i32 %{{x}}, i32 4)
+; CHECK trap_quantum_arg: call i32 @cqrt_tape_write_i32(i32 %{{t}}, i32 %{{x}})
+; CHECK trap_quantum_arg: call void @cqrt_tape_effect_controlled(i32 %{{s}}, i32 %{{t}}, ptr @.cq.effect.feenableexcept, i32 1)
 source_filename = "/tmp/traps.c"
 target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-apple-macosx16.0.0"

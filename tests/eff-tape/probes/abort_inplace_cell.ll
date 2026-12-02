@@ -1,6 +1,6 @@
-; Rule 16 with rule 5's in-place form after the arm (cq-z4yh `amem`): a[i] = b; cq_theta(&a[i]) after the abort
-; rotates the cell's content (swap-in, Ry, swap-out), a copy the store made after the abort, never b's rail: no
-; snapshot of b (one would be a rail no rule keeps, CR §6 item 1).
+; Rule 16 with rule 5's in-place form after the arm (cq-z4yh `amem`): a[i] = b; cq_theta(&a[i]) after the abort.
+; Since cq-yv1ju (737b44202) a cq_theta of a quantum value a plain store copied rotates the value's rail, b's, so
+; the abort arm snapshots b under the flag (a kept abort rail, rule 16).
 target triple = "x86_64-apple-macosx16.0.0"
 declare i32 @cq_theta_si32(i32, double)
 declare i32 @cq_measure_si32(i32)
@@ -29,5 +29,5 @@ ok:
   ret i32 %m
 }
 ; CHECK abort_inplace_cell: call void @cqrt_abort_i1(i32 %{{f}})
-; CHECK abort_inplace_cell: call void @cqrt_qram_swap_i32_hl(
-; CHECK-COUNT abort_inplace_cell: cqrt_copy_i32_controlled 0
+; CHECK abort_inplace_cell: call void @cqrt_ry_i32(i32 %{{b}}, double 2.000000e-01)
+; CHECK-COUNT abort_inplace_cell: cqrt_copy_i32_controlled 1
