@@ -1,3 +1,6 @@
+/* cq-94wsz, open: as main() this passes --cq-check since the C oracle follows the phi of a controlled cell rotation;
+ * the same body as the function roi_two (tests/eff-invert/probes/region_one_item.c) fails (rem off, a measurement of x
+ * off). Not yet reduced. */
 #include <stdbool.h>
 #include <stdint.h>
 #define N 2

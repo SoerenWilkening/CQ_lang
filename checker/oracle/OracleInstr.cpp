@@ -804,6 +804,13 @@ public:
           (Cmp && Cmp->getPredicate() == CmpInst::ICMP_NE))
         for (const Value *o : cast<Instruction>(v)->operands())
           work.push_back(o);
+      // cq-94wsz: the join of a step under a branch with the unchanged value (`if (c) cq_theta(&x[i])`, the pass's
+      // controlled step); a loop header's phi is not followed
+      if (auto *Phi = dyn_cast<PHINode>(v); Phi && none_of(Phi->blocks(), [&](const BasicBlock *b) {
+            return isPotentiallyReachable(Phi->getParent(), b);
+          }))
+        for (const Value *o : Phi->incoming_values())
+          work.push_back(o);
     }
     // y forwarded from the preceding store of the same pointer in the block, not across a tape region marker. Across a
     // cq_invert marker or CQ.h's asm fence only through a step and from a store that is itself such an update (cq-4xyix:
