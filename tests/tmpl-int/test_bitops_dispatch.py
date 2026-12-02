@@ -19,7 +19,7 @@ from cqcheck import run  # noqa: E402
 from cqcheck.contracts import DriverSpec  # noqa: E402
 
 RT = REPO / "checker" / "rt"
-CORE = [RT / "core.c", RT / "dispatch.c"]
+CORE = [RT / f for f in ("core.c", "dispatch.c", "rt_bus.c", "rt_tape.c", "rt_replay.c")]
 LL = HERE / "bitops.ll"
 SPEC = DriverSpec(example="tmpl-int-bitops", protos=["int v(int,int)"], setup="",
                   calls=[{"fn": "v", "args": [{"ctype": "int", "quantum": True},
