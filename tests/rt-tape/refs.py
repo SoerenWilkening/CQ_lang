@@ -12,7 +12,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 RT = os.path.join(os.path.dirname(os.path.dirname(HERE)), "checker", "rt")
 ROOT = os.path.dirname(os.path.dirname(HERE))
-SPEC = next(p for p in (os.path.join(ROOT, "..", "CQ_spec"), os.path.join(ROOT, "..", "..", "CQ_spec")) if os.path.isdir(p))
+SPEC = os.path.join(ROOT, "spec")  # the spec subtree (CLAUDE.md Pins)
 sys.path.insert(0, HERE)
 from run_tests import STREAM  # noqa: E402
 

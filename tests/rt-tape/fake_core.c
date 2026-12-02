@@ -96,6 +96,8 @@ void cqe__setrole(int32_t h, int role) {
 void cqe_log(const char *json) { fprintf(tr(), "%s\n", json); fflush(tr()); }
 /* core.c (cq-9hzgh): every event is written here (no compact trace) */
 int cqe__trace_all(void) { return 1; }
+/* core.c (cq-9tang): ends the sample's run; the fake core runs no sample, so the handler returns */
+void cqe__abort_end(void) {}
 
 void cqe_fail(const char *fmt, ...) {
   char buf[1024];

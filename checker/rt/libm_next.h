@@ -9,7 +9,7 @@
 #include <dlfcn.h>
 
 #define CQE_LIBM_NEXT(ret, name, params, args)                                                    \
-  static ret cqe_next_##name params {                                                             \
+  static inline ret cqe_next_##name params {                                                             \
     static ret (*fn) params;                                                                      \
     if (!fn) fn = (ret(*) params)dlsym(RTLD_NEXT, #name);                                         \
     return fn args;                                                                               \
@@ -42,7 +42,7 @@ CQE_LIBM_NEXT(int, feraiseexcept, (int m), (m))
 #include <stdarg.h>
 #include <stdio.h>
 CQE_LIBM_NEXT(int, vsnprintf, (char *s, size_t n, const char *f, va_list ap), (s, n, f, ap))
-static int cqe_next_snprintf(char *s, size_t n, const char *f, ...) {
+static inline int cqe_next_snprintf(char *s, size_t n, const char *f, ...) {
   va_list ap;
   va_start(ap, f);
   int r = cqe_next_vsnprintf(s, n, f, ap);
@@ -50,7 +50,7 @@ static int cqe_next_snprintf(char *s, size_t n, const char *f, ...) {
   return r;
 }
 CQE_LIBM_NEXT(int, vsprintf, (char *s, const char *f, va_list ap), (s, f, ap))
-static int cqe_next_sprintf(char *s, const char *f, ...) {
+static inline int cqe_next_sprintf(char *s, const char *f, ...) {
   va_list ap;
   va_start(ap, f);
   int r = cqe_next_vsprintf(s, f, ap);
@@ -59,7 +59,7 @@ static int cqe_next_sprintf(char *s, const char *f, ...) {
 }
 #include <wchar.h>
 CQE_LIBM_NEXT(int, vswprintf, (wchar_t *s, size_t n, const wchar_t *f, va_list ap), (s, n, f, ap))
-static int cqe_next_swprintf(wchar_t *s, size_t n, const wchar_t *f, ...) {
+static inline int cqe_next_swprintf(wchar_t *s, size_t n, const wchar_t *f, ...) {
   va_list ap;
   va_start(ap, f);
   int r = cqe_next_vswprintf(s, n, f, ap);
