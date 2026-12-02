@@ -1574,7 +1574,8 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
       for (Instruction &I : *bb)
         for (const Use &Us : I.uses()) {
           auto *ui = cast<Instruction>(Us.getUser());
-          if (inSub(ui->getParent()) || is_contained(cBound, ui))
+          // rule 5 Same cell: the cell carries it (loops-classical binds no fields; trip_factor pd_csub)
+          if (inSub(ui->getParent()) || is_contained(cBound, ui) || bus::inPlaceOnCell(ctx, I))
             continue;
           if (!is_contained(outs, &I))
             outs.push_back(&I);
