@@ -808,12 +808,12 @@ class ClassicalAddresses(unittest.TestCase):
         self.assertTrue(mem["%18"].classical)
 
     def test_address_through_integer_arithmetic(self):
-        """cq-nqna: 107 reads *(int *)((uintptr_t)p + 4) with p = select(a, b + 1): the access is
-        a mem site rooted at p, so b + 2 (one past b) is seen leaving b."""
+        """cq-nqna: 107 reads *(int *)((uintptr_t)p + 4) with p = select(x & 1, a, b) (%9): the access's pointer
+        %12 = inttoptr(ptrtoint %9 | 4) is rooted at p, so the access is a mem site of p's object."""
         n = "107_pointer_int_union"
         ins = S.Instrumenter(D.read_module(D.o1_path(n)), D.driver_spec(n, D.example_dir(n)))
         f = ins.mod.functions["@union_ptr_to_int"]
-        self.assertEqual(ins.addr_root(f, "%13"), ("%10", True))
+        self.assertEqual(ins.addr_root(f, "%12"), ("%9", True))
 
 
 class OutOfObject(unittest.TestCase):
@@ -1292,7 +1292,7 @@ class ZeroByteAlloca(unittest.TestCase):
     the object registered last there. An access to the zero-size object still leaves it."""
 
     @staticmethod
-    def synth(name, line, samples, c_text=None, ll_text=None):
+    def synth(name, line, samples, c_text=None, ll_text=None, hdrcap=None):
         """The probe observations of `samples` on a synthetic example from C or from IR."""
         with tempfile.TemporaryDirectory() as d:
             t = Path(d)
@@ -1305,7 +1305,7 @@ class ZeroByteAlloca(unittest.TestCase):
                 (t / "_tools" / "drivers.txt").write_text(line + "\n")
                 (ex / (name.split("_", 1)[1] + ".O1.ll")).write_text(ll_text)
             with S.ProbeBuild(D.driver_spec(name, ex), ex, t / "work") as pb:
-                return pb.run(samples)
+                return pb.run(samples, hdrcap=hdrcap)
 
     @staticmethod
     def smp(call, *xs):
@@ -1322,7 +1322,9 @@ class ZeroByteAlloca(unittest.TestCase):
                  (smp(2, 4, 0, 0), "exit"), (smp(2, 4, 0, 5), "exit"), (smp(2, 4, 2, 2), "exit"),
                  (smp(2, 4, 0, 1), "oob"), (smp(2, 4, 0, 2), "oob"), (smp(2, 4, 0, 3), "oob"),
                  (smp(2, 4, 0, 4), "oob")]
-        obs = self.synth("903_probe_zero", ZSYNTH_LINE, [c for c, _ in cases], c_text=ZSYNTH_C)
+        # 991's 100000 trips need a step budget past the default cost budget (2^12 since c314276c2, cq-g8md): the probe
+        # runtime's own 2^20, under which the one-element build once hit the hang guard
+        obs = self.synth("903_probe_zero", ZSYNTH_LINE, [c for c, _ in cases], c_text=ZSYNTH_C, hdrcap=1 << 20)
         for (c, end), o in zip(cases, obs):
             self.assertTrue(o.ran, c)
             self.assertEqual(o.end, end, c)

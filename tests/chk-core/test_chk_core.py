@@ -440,8 +440,9 @@ class ShotReset(unittest.TestCase):
         self.assertEqual(whats[2], ["signal", "no_exit"])
         self.assertEqual(batch[3].outputs["exit"], -8)
         self.assertIn("bad_handle", whats[3])
-        self.assertEqual(whats[4], ["no_exit"])
-        self.assertEqual(batch[7].outputs["exit"], 7)
+        # _exit is the program's own end: the evaluator reports the shot and its host_end, no no_exit (d34793c45, cq-yd85w)
+        self.assertEqual(whats[4], [])
+        self.assertEqual((batch[7].outputs["exit"], batch[7].outputs.get("host_end")), (7, 7))
         self.assertEqual(whats[5], [])
         self.assertEqual(batch[9].outputs["ret"][0]["v"], {"w": "i32", "v": "0x0"})
         # several runners, each over a strided part: the same results
@@ -1253,7 +1254,8 @@ class ExitRoles(unittest.TestCase):
         roles = sorted((k["v"], k["role"]) for k in kept_mod.expand(r.kept))
         vals = {"s": 3 + 1 + 3 + 4, "vv": 4, "g": 22, "q": 5, "l": 3, "s2": 3 + 8}
         self.assertEqual({v: role for v, role in roles if role != "frozen"},
-                         {hex(vals["s"]): "rule6_image", hex(vals["vv"]): "rule6_image", hex(vals["g"]): "garbage",
+                         # vv = v + 1 with v live: its producer's _unc can still clean it, so it is no image (3fac9f0b1, cq-cuu82)
+                         {hex(vals["s"]): "rule6_image", hex(vals["vv"]): "garbage", hex(vals["g"]): "garbage",
                           hex(vals["q"]): "garbage", hex(vals["l"]): "garbage", hex(vals["s2"]): "rule6_image"})
 
     def test_kept_copy_of_a_table_result(self):
