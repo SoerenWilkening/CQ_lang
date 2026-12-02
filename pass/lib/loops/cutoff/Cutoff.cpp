@@ -2695,6 +2695,9 @@ void Cutoff::lowerLoop(Loop &L, Value *seed, unsigned c, bool keep, bool top) {
               return spine::shared(ctx).regionLoopPhis.count(h) && h->getIncomingValueForBlock(latch) == &I;
             }))
           effects = true;
+        // Rule 5 Same cell: a step of an in-place form changes the cell, a bus access (exit_conjunct ec_while).
+        if (bus::inPlaceOnCell(ctx, I))
+          effects = true;
         if (!effects) {
           bool varies = !isQ(&I) && any_of(I.operands(), [&](const Use &U) { return perTrip.count(U.get()); });
           // cq-nzlq: a classical division computed in a trip the C program may not run gets a safe
