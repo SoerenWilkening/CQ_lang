@@ -328,6 +328,193 @@ define i32 @rls_three() local_unnamed_addr #0 {
   br i1 %111, label %97, label %101, !llvm.loop !30
 }
 
+; Function Attrs: nounwind ssp uwtable
+define i32 @rls_phase() local_unnamed_addr #0 {
+  %1 = alloca [4 x i8], align 4
+  call void @llvm.lifetime.start.p0(i64 4, ptr nonnull %1) #4
+  store i32 0, ptr %1, align 4
+  %2 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext false, double noundef 0.000000e+00) #5
+  %3 = tail call zeroext i8 @cq_theta_ui8(i8 noundef zeroext 0, double noundef 0.000000e+00) #5
+  %4 = xor i8 %3, 77
+  br label %5
+
+5:                                                ; preds = %0, %16
+  %6 = phi i64 [ 0, %0 ], [ %19, %16 ]
+  %7 = phi i8 [ %4, %0 ], [ %18, %16 ]
+  %8 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %6
+  %9 = load i8, ptr %8, align 1, !tbaa !6, !range !10, !noundef !11
+  %10 = trunc nuw i8 %9 to i1
+  %11 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %10, double noundef 1.000000e+00) #5
+  %12 = zext i1 %11 to i8
+  store i8 %12, ptr %8, align 1, !tbaa !6
+  br i1 %11, label %13, label %16
+
+13:                                               ; preds = %5
+  %14 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %6
+  %15 = load i8, ptr %14, align 1, !tbaa !12
+  br label %16
+
+16:                                               ; preds = %5, %13
+  %17 = phi i8 [ %15, %13 ], [ 0, %5 ]
+  %18 = sub i8 %7, %17
+  %19 = add nuw nsw i64 %6, 1
+  %20 = icmp eq i64 %6, 0
+  br i1 %20, label %5, label %23, !llvm.loop !31
+
+21:                                               ; preds = %46
+  %22 = icmp ugt i8 %48, 94
+  br i1 %22, label %51, label %52
+
+23:                                               ; preds = %16, %46
+  %24 = phi i64 [ %49, %46 ], [ 2, %16 ]
+  %25 = phi i8 [ %48, %46 ], [ %18, %16 ]
+  br i1 %2, label %29, label %26
+
+26:                                               ; preds = %23
+  %27 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %24
+  %28 = load i8, ptr %27, align 1, !tbaa !12
+  br label %29
+
+29:                                               ; preds = %23, %26
+  %30 = phi i8 [ %28, %26 ], [ 0, %23 ]
+  %31 = sub i8 %25, %30
+  %32 = icmp sgt i8 %31, -1
+  br i1 %32, label %33, label %39
+
+33:                                               ; preds = %29
+  %34 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %24
+  %35 = load i8, ptr %34, align 1, !tbaa !6, !range !10, !noundef !11
+  %36 = trunc nuw i8 %35 to i1
+  %37 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %36, double noundef 1.000000e+00) #5
+  %38 = zext i1 %37 to i8
+  store i8 %38, ptr %34, align 1, !tbaa !6
+  br label %39
+
+39:                                               ; preds = %33, %29
+  %40 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %24
+  %41 = load i8, ptr %40, align 1, !tbaa !6, !range !10, !noundef !11
+  %42 = trunc nuw i8 %41 to i1
+  br i1 %42, label %46, label %43
+
+43:                                               ; preds = %39
+  %44 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %24
+  %45 = load i8, ptr %44, align 1, !tbaa !12
+  br label %46
+
+46:                                               ; preds = %39, %43
+  %47 = phi i8 [ %45, %43 ], [ 0, %39 ]
+  %48 = add i8 %47, %31
+  %49 = add nuw nsw i64 %24, 1
+  %50 = icmp eq i64 %49, 4
+  br i1 %50, label %21, label %23, !llvm.loop !32
+
+51:                                               ; preds = %21
+  tail call void @cq_phi(double noundef 3.141590e+00) #4
+  br label %52
+
+52:                                               ; preds = %21, %51
+  tail call void @__cq_invert_begin() #6
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !33
+  br label %53
+
+53:                                               ; preds = %52, %64
+  %54 = phi i64 [ 0, %52 ], [ %67, %64 ]
+  %55 = phi i8 [ %48, %52 ], [ %66, %64 ]
+  %56 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %54
+  %57 = load i8, ptr %56, align 1, !tbaa !6, !range !10, !noundef !11
+  %58 = trunc nuw i8 %57 to i1
+  %59 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %58, double noundef 1.000000e+00) #5
+  %60 = zext i1 %59 to i8
+  store i8 %60, ptr %56, align 1, !tbaa !6
+  br i1 %59, label %61, label %64
+
+61:                                               ; preds = %53
+  %62 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %54
+  %63 = load i8, ptr %62, align 1, !tbaa !12
+  br label %64
+
+64:                                               ; preds = %53, %61
+  %65 = phi i8 [ %63, %61 ], [ 0, %53 ]
+  %66 = sub i8 %55, %65
+  %67 = add nuw nsw i64 %54, 1
+  %68 = icmp eq i64 %54, 0
+  br i1 %68, label %53, label %70, !llvm.loop !34
+
+69:                                               ; preds = %93
+  tail call void asm sideeffect "", "~{memory},~{dirflag},~{fpsr},~{flags}"() #4, !srcloc !35
+  tail call void @__cq_invert_end() #6
+  br label %106
+
+70:                                               ; preds = %64, %93
+  %71 = phi i64 [ %96, %93 ], [ 2, %64 ]
+  %72 = phi i8 [ %95, %93 ], [ %66, %64 ]
+  br i1 %2, label %76, label %73
+
+73:                                               ; preds = %70
+  %74 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %71
+  %75 = load i8, ptr %74, align 1, !tbaa !12
+  br label %76
+
+76:                                               ; preds = %70, %73
+  %77 = phi i8 [ %75, %73 ], [ 0, %70 ]
+  %78 = sub i8 %72, %77
+  %79 = icmp sgt i8 %78, -1
+  br i1 %79, label %80, label %86
+
+80:                                               ; preds = %76
+  %81 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %71
+  %82 = load i8, ptr %81, align 1, !tbaa !6, !range !10, !noundef !11
+  %83 = trunc nuw i8 %82 to i1
+  %84 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %83, double noundef 1.000000e+00) #5
+  %85 = zext i1 %84 to i8
+  store i8 %85, ptr %81, align 1, !tbaa !6
+  br label %86
+
+86:                                               ; preds = %80, %76
+  %87 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %71
+  %88 = load i8, ptr %87, align 1, !tbaa !6, !range !10, !noundef !11
+  %89 = trunc nuw i8 %88 to i1
+  br i1 %89, label %93, label %90
+
+90:                                               ; preds = %86
+  %91 = getelementptr inbounds [4 x i8], ptr @WT, i64 0, i64 %71
+  %92 = load i8, ptr %91, align 1, !tbaa !12
+  br label %93
+
+93:                                               ; preds = %86, %90
+  %94 = phi i8 [ %92, %90 ], [ 0, %86 ]
+  %95 = add i8 %94, %78
+  %96 = add nuw nsw i64 %71, 1
+  %97 = icmp eq i64 %96, 4
+  br i1 %97, label %69, label %70, !llvm.loop !36
+
+98:                                               ; preds = %106
+  %99 = xor i1 %2, true
+  %100 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %99) #4
+  %101 = zext i1 %100 to i32
+  %102 = add nuw nsw i32 %114, %101
+  %103 = tail call zeroext i8 @cq_measure_ui8(i8 noundef zeroext %95) #4
+  %104 = zext i8 %103 to i32
+  %105 = add nuw nsw i32 %102, %104
+  call void @llvm.lifetime.end.p0(i64 4, ptr nonnull %1) #4
+  ret i32 %105
+
+106:                                              ; preds = %69, %106
+  %107 = phi i64 [ 0, %69 ], [ %115, %106 ]
+  %108 = phi i32 [ 0, %69 ], [ %114, %106 ]
+  %109 = getelementptr inbounds [4 x i8], ptr %1, i64 0, i64 %107
+  %110 = load i8, ptr %109, align 1, !tbaa !6, !range !10, !noundef !11
+  %111 = trunc nuw i8 %110 to i1
+  %112 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %111) #4
+  %113 = zext i1 %112 to i32
+  %114 = add nuw nsw i32 %108, %113
+  %115 = add nuw nsw i64 %107, 1
+  %116 = icmp eq i64 %115, 4
+  br i1 %116, label %98, label %106, !llvm.loop !37
+}
+
+declare void @cq_phi(double noundef) local_unnamed_addr #2
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
@@ -355,18 +542,25 @@ attributes #6 = { noduplicate nounwind }
 !13 = distinct !{!13, !14, !15}
 !14 = !{!"llvm.loop.mustprogress"}
 !15 = !{!"llvm.loop.unroll.disable"}
-!16 = !{i64 2147514486}
+!16 = !{i64 2147515297}
 !17 = distinct !{!17, !14, !15}
 !18 = distinct !{!18, !14, !15}
-!19 = !{i64 2147516752}
+!19 = !{i64 2147517563}
 !20 = distinct !{!20, !14, !15}
 !21 = distinct !{!21, !14, !15}
 !22 = distinct !{!22, !14, !15}
 !23 = distinct !{!23, !14, !15}
-!24 = !{i64 2147521675}
+!24 = !{i64 2147522486}
 !25 = distinct !{!25, !14, !15}
 !26 = distinct !{!26, !14, !15}
 !27 = distinct !{!27, !14, !15}
-!28 = !{i64 2147524000}
+!28 = !{i64 2147524811}
 !29 = distinct !{!29, !14, !15}
 !30 = distinct !{!30, !14, !15}
+!31 = distinct !{!31, !14, !15}
+!32 = distinct !{!32, !14, !15}
+!33 = !{i64 2147530760}
+!34 = distinct !{!34, !14, !15}
+!35 = !{i64 2147533083}
+!36 = distinct !{!36, !14, !15}
+!37 = distinct !{!37, !14, !15}

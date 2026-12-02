@@ -389,6 +389,7 @@ private:
   void cleanInvariantOnExit(Loop &L);
   BasicBlock *unitExit = nullptr;   // the outermost loop's T
   bool initDead(Loop &L, const Value *init, const PHINode *p);
+  bool regInitDead(Loop &L, const Value *init, const PHINode *p);
   void disjuncts(const Value *v, bool pos, SmallVectorImpl<Disj> &out, SmallPtrSetImpl<const Value *> &inner);
   // Lowers L with the builder at `cur`; its exit edge goes to T. Returns the exit operand of every
   // value of L read after it (quantum ones only).
@@ -441,6 +442,31 @@ void Unit::disjuncts(const Value *c, bool positive, SmallVectorImpl<Disj> &out,
 }
 
 bool Unit::initDead(Loop &L, const Value *init, const PHINode *p) { return exits::initDead(ctx, L, init, p); }
+
+// Rule 17 (owner 2026-11-29): a register's value at the loop entry is dead there also when its other readers lie where the
+// loop does not reach and every value made from them dies there (a phase's compare before the region).
+bool Unit::regInitDead(Loop &L, const Value *init, const PHINode *p) {
+  if (initDead(L, init, p))
+    return true;
+  DenseSet<const BasicBlock *> reach;
+  for (SmallVector<const BasicBlock *, 16> work{L.getHeader()}; !work.empty();)
+    if (const BasicBlock *b = work.pop_back_val(); reach.insert(b).second)
+      work.append(succ_begin(b), succ_end(b));
+  std::function<bool(const Value *, unsigned)> diesBefore = [&](const Value *v, unsigned depth) {
+    return depth <= 16 && all_of(v->users(), [&](const User *u) {
+             auto *ui = dyn_cast<Instruction>(u);
+             return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, depth + 1));
+           });
+  };
+  return all_of(init->uses(), [&](const Use &u) {
+    auto *ui = dyn_cast<Instruction>(u.getUser());
+    if (ui == p)
+      return true;
+    if (auto *phi = dyn_cast_or_null<PHINode>(ui))   // as initDead: an incoming the loop does not reach
+      return !reach.count(phi->getIncomingBlock(u));
+    return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, 0));
+  });
+}
 
 // CR rule 17 (M2b, case 3): in an open region, an outermost case-3 loop's carried value whose initial value is a register of
 // the region, whose trip update is an add, xor or sub of it (operand 0 of a sub) with an operand and exit tests that do not
@@ -542,7 +568,7 @@ void Unit::planRegionRegisters(Loop &L) {
     const Value *init = p.getIncomingValueForBlock(pre);
     auto bi = sh.binds.find(init);
     if (bi == sh.binds.end() || bi->second.size() != 1 || !bi->second.front().handle || !U.recorded(bi->second.front().v) ||
-        !U.regionRegister(U.idOf(bi->second.front().v)) || !initDead(L, init, &p))
+        !U.regionRegister(U.idOf(bi->second.front().v)) || !regInitDead(L, init, &p))
       continue;
     auto *nx = dyn_cast<Instruction>(p.getIncomingValueForBlock(latch));
     if (!nx || !L.contains(nx) || nx == &p)
@@ -925,28 +951,6 @@ void Unit::planRuleSix(Loop &L, Case c) {
   if (!c3 && !qp(header).isTop())
     return;
   DominatorTree &DT = spine::shared(ctx).dt(F);
-  // Rule 17 (owner 2026-11-29): a register's value at the loop entry is dead there also when its other readers lie where the
-  // loop does not reach and every value made from them dies there (a phase's compare before the region).
-  DenseSet<const BasicBlock *> reach;
-  for (SmallVector<const BasicBlock *, 16> work{header}; !work.empty();)
-    if (const BasicBlock *b = work.pop_back_val(); reach.insert(b).second)
-      work.append(succ_begin(b), succ_end(b));
-  std::function<bool(const Value *, unsigned)> diesBefore = [&](const Value *v, unsigned depth) {
-    return depth <= 16 && all_of(v->users(), [&](const User *u) {
-             auto *ui = dyn_cast<Instruction>(u);
-             return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, depth + 1));
-           });
-  };
-  auto regInitDead = [&](const Value *init, const PHINode *p) {
-    return initDead(L, init, p) || all_of(init->uses(), [&](const Use &u) {
-             auto *ui = dyn_cast<Instruction>(u.getUser());
-             if (ui == p)
-               return true;
-             if (auto *phi = dyn_cast_or_null<PHINode>(ui))   // as initDead: an incoming the loop does not reach
-               return !reach.count(phi->getIncomingBlock(u));
-             return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, 0));
-           });
-  };
   // cq-xdp8z: again while a chain was planned, for a chain read by an update of one planned later.
   for (size_t planned = SIZE_MAX; planned != plan6.size();) {
   planned = plan6.size();
@@ -1057,7 +1061,7 @@ void Unit::planRuleSix(Loop &L, Case c) {
       }
     if (!reg && cross)
       continue;
-    if (reg && ok && (cross || rotated || !regInitDead(p.getIncomingValueForBlock(pre), &p))) {
+    if (reg && ok && (cross || rotated || !regInitDead(L, p.getIncomingValueForBlock(pre), &p))) {
       noteUnbuilt("loops-classical: rule 17: a register's update in a loop of a cq_invert region whose trip value is "
                   "kept past its trip, or a chain of several updates (in place per trip owed); lowered as a value made "
                   "in the region",
