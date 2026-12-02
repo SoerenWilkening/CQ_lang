@@ -780,6 +780,7 @@ public:
     const Value *p = St->getPointerOperand();
     SmallPtrSet<const Value *, 16> seen;
     SmallVector<const Value *, 8> work{St->getValueOperand()};
+    bool literal = false;   // a cq_theta of a literal: the form may start at a literal a store wrote (CR rule 2)
     while (!work.empty()) {
       const Value *v = work.pop_back_val();
       if (!seen.insert(v).second || seen.size() > 64)
@@ -791,8 +792,10 @@ public:
       }
       if (auto *C = dyn_cast<CallInst>(v)) {
         const Function *G = C->getCalledFunction();
-        if (G && G->getName().starts_with("cq_theta_") && C->arg_size() == 2)
+        if (G && G->getName().starts_with("cq_theta_") && C->arg_size() == 2) {
           work.push_back(C->getArgOperand(0));
+          literal |= isa<Constant>(C->getArgOperand(0));
+        }
         continue;
       }
       // `icmp ne y, z`: rule 5's xor_i1 step of a _Bool cell (pass InPlace.cpp boolXor; classifyRegions models it)
@@ -802,17 +805,30 @@ public:
         for (const Value *o : cast<Instruction>(v)->operands())
           work.push_back(o);
     }
-    // y forwarded from the preceding store of the same pointer in the block, not across a cq_invert or tape region marker
-    // or CQ.h's asm fence around one (cq-4xyix: `*p = v` in R and again in cq_invert(R) is no update)
+    // y forwarded from the preceding store of the same pointer in the block, not across a tape region marker. Across a
+    // cq_invert marker or CQ.h's asm fence only through a step and from a store that is itself such an update (cq-4xyix:
+    // `*p = v` in R and again in cq_invert(R) is no update; cq-qtt8g: `cq_theta(&x)` in a region on the value a form before
+    // it left in the cell is the pass's in-place form; cq-yv1ju: on a value a plain store copied, it rotates the value).
+    bool crossed = false, loaded = false;   // loaded: a load of another cell between the region's begin and St
     for (const Instruction *J = St->getPrevNode(); J; J = J->getPrevNode()) {
+      if (auto *L = dyn_cast<LoadInst>(J); L && !crossed && L->getPointerOperand() != p)
+        loaded = true;
       if (auto *CB = dyn_cast<CallBase>(J)) {
         const Function *G = CB->getCalledFunction();
-        if (CB->isInlineAsm() || CB->getOperandBundle("cqo.tape") ||
-            (G && G->getName().starts_with("__cq_invert_")))
+        if (CB->getOperandBundle("cqo.tape"))
           return false;
+        crossed |= CB->isInlineAsm() || (G && G->getName().starts_with("__cq_invert_"));
       }
-      if (auto *S2 = dyn_cast<StoreInst>(J); S2 && S2->getPointerOperand() == p)
-        return seen.count(S2->getValueOperand()) != 0;
+      if (auto *S2 = dyn_cast<StoreInst>(J); S2 && S2->getPointerOperand() == p) {
+        const Value *y = S2->getValueOperand();
+        if (auto *Z = dyn_cast<ZExtInst>(y); Z && !seen.count(y))
+          y = Z->getOperand(0);   // rule 5 Width casts: the forwarded value at the narrow width (`zext i1 %t` of a _Bool)
+        if (!seen.count(y) && !(literal && isa<Constant>(y)))
+          return false;
+        // shortcut: a bus load in the region before St stands for InPlace.cpp's swap-in-too-early test (the pass keeps the
+        // store); upgrade when a region shows the two disagree
+        return !crossed || (!loaded && S2->getValueOperand() != St->getValueOperand() && ruleFiveUpdate(*S2));
+      }
     }
     return false;
   }
