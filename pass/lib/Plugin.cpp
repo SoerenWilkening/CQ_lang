@@ -48,6 +48,7 @@
 #include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/DemandedBits.h"
 #include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/IRBuilder.h"
@@ -1420,8 +1421,8 @@ bool belowPow2(const Value *v, unsigned k, SmallPtrSetImpl<const PHINode *> &ass
   case Instruction::PHI:
     return !assumed.insert(cast<PHINode>(I)).second ||
            all_of(cast<PHINode>(I)->incoming_values(), [&](const Value *x) { return belowPow2(x, k, assumed); });
-  default:
-    return false;
+  default:   // cq-jms5y: LLVM's known bits (a bool load's !range, a shl, an add of such): x[0] | (x[1] ? 2 : 0)
+    return computeKnownBits(v, I->getDataLayout()).countMaxActiveBits() <= k;
   }
 }
 
@@ -1468,6 +1469,25 @@ bool unaryTableLoads(Function &F, const cq::TaintInfo &T) {
       for (SmallPtrSet<const PHINode *, 8> assumed; k <= 8; ++k, assumed.clear())
         if (belowPow2(idx, k, assumed))
           break;
+      // cq-jms5y: every other index a ConstantInt and the gep inbounds: an index whose access does not lie inside the
+      // global is outside the C program's domain (CLAUDE.md "Domain"), so idx <= last (the object's extent, not the
+      // dimension's: an inner dimension's index past its row that lands inside the object stays in the domain). Only for
+      // an index quantum in every specialization: a classical one is rule 20's host load, which reads 0 past the object
+      // where a quantum predicate runs it and C does not (bus-alloc hl_oob).
+      uint64_t last = UINT64_MAX;
+      if (constant && G->isInBounds() &&
+          all_of(T.specializations(), [&](const cq::Specialization &S) { return S.F != &F || T.isQuantum(idx, S); }) && all_of(G->indices(), [&](const Use &u) { return u.get() == idx || isa<ConstantInt>(u.get()); })) {
+        SmallVector<Value *, 4> at(G->indices());
+        at[pos] = ConstantInt::get(idx->getType(), 0);
+        int64_t off = DL.getIndexedOffsetInType(G->getSourceElementType(), at);
+        int64_t room = int64_t(DL.getTypeAllocSize(constantTable(G->getPointerOperand())->getValueType())) -
+                       int64_t(DL.getTypeStoreSize(L->getType())) - off;
+        uint64_t stride = DL.getTypeAllocSize(AT->getElementType());
+        if (room >= 0 && stride) {
+          last = uint64_t(room) / stride;
+          k = std::min(k, std::max(1u, Log2_64_Ceil(last + 1)));
+        }
+      }
       if (k > 8)
         continue;
       // The entries, v = 0 .. 2^k - 1: a fold (a literal; past the object poison, unreached: 0) or a host load.
@@ -1486,6 +1506,8 @@ bool unaryTableLoads(Function &F, const cq::TaintInfo &T) {
             c = Constant::getNullValue(L->getType());
           e = c && isa<ConstantInt>(c) ? c : nullptr;
         }
+        if (v > last)
+          e = Constant::getNullValue(L->getType());   // past the object: outside the domain, never read
         if (!e && v >= AT->getNumElements())
           break;
         entry.push_back(e);

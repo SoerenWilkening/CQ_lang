@@ -2,7 +2,10 @@
    the one-hot decode of the index's k bits (and_i1) and the entries XORed under its lines, no bus access; loads at one
    index in one block share the decode (tb_two); in a classically bounded loop the index register is cleaned per trip and
    nothing of the lookup is pushed (tb_loop); inside a cq_invert region (tb_inv). tb_sel: a select of two tables at a
-   classical index is the select of their host loads (no address rail).
+   classical index is the select of their host loads (no address rail). tb_bound (cq-jms5y): an index of bool loads
+   (!range) or'ed under selects is proven below 8, 6 and_i1. tb_narrow (cq-88mxy): x0 | x1 << 1 | x2 << 2 is rule 4's
+   templates at i8 (no field cut to i7, i6, i2), 6 and_i1. tb_extent (cq-jms5y): an index with no bound below its type
+   is bounded by the table's extent (6 entries: k = 3).
    Regenerate: clang -O1 -S -emit-llvm -target x86_64-apple-macosx16.0.0 -include CQ.h tables.c -o tables.O1.ll
    (LLVM 19.1.7). */
 #include <stdbool.h>
@@ -67,4 +70,37 @@ unsigned char tb_sel(void) {
   int s = 0;
   for (int i = 0; i < 6; i++) s += cq_measure(x[i]);
   return (unsigned char)(s + cq_measure(rem));
+}
+
+static const unsigned char WB[8] = {3, 5, 7, 11, 13, 17, 19, 23};
+static const unsigned char WE[6] = {3, 5, 7, 11, 13, 17};
+
+unsigned char tb_bound(void) {
+  bool x[3] = {0};
+  unsigned char rem = 0;
+  for (int i = 0; i < 3; i++) cq_theta(&x[i], 0.3 + 0.1 * i);
+  unsigned char idx = 0;
+  idx ^= x[0] ? 1 : 0; idx ^= x[1] ? 2 : 0; idx ^= x[2] ? 4 : 0;
+  rem -= WB[idx];
+  int s = 0;
+  for (int i = 0; i < 3; i++) s += cq_measure(x[i]);
+  return (unsigned char)(s + cq_measure(rem));
+}
+
+unsigned char tb_narrow(void) {
+  bool x[3] = {0};
+  unsigned char rem = 0;
+  for (int i = 0; i < 3; i++) cq_theta(&x[i], 0.3 + 0.1 * i);
+  unsigned char idx = (unsigned char)(x[0] | (x[1] << 1) | (x[2] << 2));
+  rem -= WB[idx];
+  int s = 0;
+  for (int i = 0; i < 3; i++) s += cq_measure(x[i]);
+  return (unsigned char)(s + cq_measure(rem));
+}
+
+unsigned char tb_extent(void) {
+  unsigned char i = 0, rem = 0;
+  cq_theta(&i, 1.0);   /* WE[i] for an i past 5 is outside the domain */
+  rem -= WE[i];
+  return (unsigned char)(cq_measure(i) + cq_measure(rem));
 }
