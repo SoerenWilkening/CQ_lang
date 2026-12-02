@@ -49,7 +49,7 @@ MUTANTS = [
     ("sub-borrow-chain", "borrow = (ai < bi) || (ai == bi && borrow) ? 1 : 0;", "borrow = (ai < bi) ? 1 : 0;"),
     ("load-no-mask", "  mask_top(x, W.nw, W.bits);\n}", "}"),
     ("select-arms-swapped", "load(r, c ? &args[1] : &args[2], W);", "load(r, c ? &args[2] : &args[1], W);"),
-    ("sle-strict", 'else if (!strcmp(pred, "sle")) *res = s <= 0;', 'else if (!strcmp(pred, "sle")) *res = s < 0;'),
+    ("sle-strict", "case P_SLE: *res = s <= 0; break;", "case P_SLE: *res = s < 0; break;"),
     ("ssub-cond", "return put_i1(out, sa != sb && sign(r, W) != sa);", "return put_i1(out, sa == sb && sign(r, W) != sa);"),
     ("smul-int-min-product", "(ge_pow2(p, pw, k) && !eq_pow2(p, pw, k))", "ge_pow2(p, pw, k)"),
     ("umul-bound", "ge_pow2(p, 2 * W.nw, W.bits)", "ge_pow2(p, 2 * W.nw, W.bits + 1)"),
