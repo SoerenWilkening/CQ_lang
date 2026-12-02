@@ -83,6 +83,6 @@ Entry format:
 
 ## CR rule 2 with rule 5: a cq_theta of a value a plain store copied into its cell (ruling)
 - Rule: CR rule 2 (a rotation of an existing rail is an Ry on that rail) and rule 5 Readers (a form may start at the value a preceding store wrote)
-- Disagreement: rule 5 lets an in-place form start at the value a preceding plain store wrote, the cell then standing for that value. A plain store copies a rail into the cell, so a cq_theta step that reads that value rotated the copy, not the value's rail. Ruling: a form or cell chain whose cq_theta step reads, unchanged, the value a plain store (no in-place form) wrote is not taken; the rotation is the value's rail's (rule 2) and the store is lowered as written.
+- Disagreement: rule 5 lets an in-place form start at the value a preceding plain store wrote, the cell then standing for that value. A plain store copies a rail into the cell, so a cq_theta step that reads that value rotated the copy, not the value's rail. Ruling: a form or cell chain whose cq_theta step reads, unchanged, the quantum value a plain store (no in-place form) wrote is not taken (a classical value has no rail: the cell is the rail its rotation makes, 129, 164); the rotation is the value's rail's (rule 2) and the store is lowered as written.
 - Evidence: tests/eff-invert/probes/region_cell_theta.c rct_bool, rct_add (was: "lowered gate ry(cell) corresponds to no C site").
 - Bead: cq-yv1ju

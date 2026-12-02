@@ -768,10 +768,12 @@ bool matchCellChain(LoweringContext &ctx, StoreInst &S, Plan &p) {
   CellChain cc{ctx, S, T, {}, {}};
   if (!cc.visit(S.getValueOperand(), S.getPointerOperand()) || cc.steps.empty())
     return false;
-  // cq-yv1ju (rule 2): a cq_theta of a value a plain store copied into the cell rotates the value's own rail.
+  // cq-yv1ju (rule 2): a cq_theta of a quantum value a plain store copied into the cell rotates the value's own rail
+  // (a classical value has none: its cell is the rail the rotation makes).
   for (auto &[def, st] : cc.steps)
     if (auto it = cc.start.find(dyn_cast<Instruction>(st.prev));
-        st.theta && it != cc.start.end() && !p.ofStore.count(it->second) && !p.claimed.count(it->second))
+        st.theta && it != cc.start.end() && !p.ofStore.count(it->second) && !p.claimed.count(it->second) &&
+        ctx.T.isQuantum(st.prev, ctx.S))
       return false;
   const uint64_t Sc = S.getDataLayout().getTypeStoreSize(T);
   auto stepOf = [&](const Instruction *I) -> const Step * {
@@ -963,9 +965,10 @@ Plan &plan(LoweringContext &ctx) {
   p->out = out;
   p->orig = ctx.S.F;
   // cq-yv1ju (rule 2): a cq_theta of the value a plain store copied into the cell rotates that value's own rail, not
-  // the cell's copy of it; only a preceding form's store leaves its value in the cell alone.
+  // the cell's copy of it; only a preceding form's store leaves its value in the cell alone. A classical value has no
+  // rail: the cell's copy is the one the rotation makes.
   auto rotatesCopy = [&](const Form &F) {
-    return F.Prev && !isa<Constant>(F.y) && F.steps.front().kind == Step::Theta && !p->ofStore.count(F.Prev) &&
+    return F.Prev && ctx.T.isQuantum(F.y, ctx.S) && F.steps.front().kind == Step::Theta && !p->ofStore.count(F.Prev) &&
            !p->claimed.count(F.Prev);
   };
   for (Instruction &I : instructions(*const_cast<Function *>(ctx.S.F)))
