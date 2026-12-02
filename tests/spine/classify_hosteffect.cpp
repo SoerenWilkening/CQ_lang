@@ -31,25 +31,45 @@ define i32 @f(i8 %x0, double %th) {
   %out = load ptr, ptr @__stdoutp, align 8
   %q = call i64 @"\01_fwrite"(ptr %buf, i64 1, i64 2, ptr %out)
   %c = call i64 @"\01_fwrite"(ptr %cbuf, i64 1, i64 2, ptr %out)
-  %w = call i64 @"\01_fwritex"(ptr %buf, i64 1, i64 2, ptr null)
   %m = tail call i8 @cq_measure_ui8(i8 %x)
   %r = zext i8 %m to i32
   ret i32 %r
 }
 
 declare i64 @"\01_fwrite"(ptr, i64, i64, ptr)
+declare i8 @cq_theta_ui8(i8, double)
+declare i8 @cq_measure_ui8(i8)
+)";
+
+// "_fwritex" alone: in the module above, the fwrite effect entries are events, and an externally visible function of a
+// module with an event is called after one (CR rule 16, ordinary host call), so any call there is an effect entry.
+static const char *IRX = R"(
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-apple-macosx16.0.0"
+
+define i32 @f(i8 %x0, double %th) {
+  %buf = alloca [2 x i8], align 1
+  %x = tail call i8 @cq_theta_ui8(i8 %x0, double %th)
+  store i8 %x, ptr %buf, align 1
+  %w = call i64 @"\01_fwritex"(ptr %buf, i64 1, i64 2, ptr null)
+  %m = tail call i8 @cq_measure_ui8(i8 %x)
+  %r = zext i8 %m to i32
+  ret i32 %r
+}
+
 declare i64 @"\01_fwritex"(ptr, i64, i64, ptr)
 declare i8 @cq_theta_ui8(i8, double)
 declare i8 @cq_measure_ui8(i8)
 )";
 
-int main() {
+// The class of call %n in @f's entry specialization of the module ir.
+static cq::calls::Class classOf(const char *ir, StringRef n) {
   LLVMContext C;
   SMDiagnostic err;
-  auto M = parseAssemblyString(IR, err, C);
+  auto M = parseAssemblyString(ir, err, C);
   if (!M) {
     err.print("spine_classify_hosteffect", errs());
-    return 1;
+    std::exit(2);
   }
   cq::TaintInfo T = cq::computeTaint(*M, cq::TaintOptions{});
   Function &F = *M->getFunction("f");
@@ -59,19 +79,20 @@ int main() {
       S = &s;
   if (!S) {
     std::fprintf(stderr, "FAIL: no entry specialization of @f\n");
-    return 1;
-  }
-  int failures = 0, checks = 0;
-  auto at = [&](StringRef n) -> CallBase & {
-    for (Instruction &I : instructions(F))
-      if (I.getName() == n)
-        return cast<CallBase>(I);
-    std::fprintf(stderr, "no call %%%s\n", n.str().c_str());
     std::exit(2);
-  };
+  }
+  for (Instruction &I : instructions(F))
+    if (I.getName() == n)
+      return cq::calls::classify(cast<CallBase>(I), T, *S);
+  std::fprintf(stderr, "no call %%%s\n", n.str().c_str());
+  std::exit(2);
+}
+
+int main() {
+  int failures = 0, checks = 0;
   auto check = [&](StringRef n, cq::calls::Class want) {
     ++checks;
-    cq::calls::Class got = cq::calls::classify(at(n), T, *S);
+    cq::calls::Class got = classOf(IR, n);
     if (got != want) {
       ++failures;
       std::fprintf(stderr, "FAIL %%%s: class %u, want %u\n", n.str().c_str(), unsigned(got), unsigned(want));
@@ -80,7 +101,7 @@ int main() {
   check("q", cq::calls::Class::HostEffect);   // fwrite over the slot buffer
   check("c", cq::calls::Class::HostEffect);   // rule 20 (b): a call argument makes the buffer bus-resident
   ++checks;                                   // "_fwritex" is no library function: no host effect
-  if (cq::calls::classify(at("w"), T, *S) == cq::calls::Class::HostEffect) {
+  if (classOf(IRX, "w") ==cq::calls::Class::HostEffect) {
     ++failures;
     std::fprintf(stderr, "FAIL %%w: an unknown asm-labelled callee classified HostEffect\n");
   }
