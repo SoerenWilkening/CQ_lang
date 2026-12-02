@@ -876,6 +876,12 @@ void Unit::planRuleSix(Loop &L, Case c) {
       auto *ui = dyn_cast<Instruction>(u);
       if (!ui || !L.contains(ui) || (isa<PHINode>(ui) && ui->getParent() == header))
         return false;
+      // cq-xdp8z (rule 6, a classically bounded loop): the other operand of an update of a chain planned above is read by
+      // that update only, its rail uncomputed in the trip like any reader's (a table lookup subtracted from a register).
+      for (const R6 &r : plan6)
+        for (unsigned i = 0; !r.region && !r.merge && !r.rotated && i < r.U.size(); ++i)
+          if (r.U[i] == ui && v != (i ? static_cast<const Value *>(r.U[i - 1]) : r.p))
+            return true;
       // A branch on it: its flag is read by the quantum merges it decides (their incoming blocks' nearest common dominator
       // is the branch's block), which must be trip-local too.
       if (ui->isTerminator() && ui->getNumSuccessors() > 1) {
@@ -941,8 +947,11 @@ void Unit::planRuleSix(Loop &L, Case c) {
              return ui && !reach.count(ui->getParent()) && (ui->getType()->isVoidTy() || diesBefore(ui, 0));
            });
   };
+  // cq-xdp8z: again while a chain was planned, for a chain read by an update of one planned later.
+  for (size_t planned = SIZE_MAX; planned != plan6.size();) {
+  planned = plan6.size();
   for (PHINode &p : header->phis()) {
-    if (reg3.count(&p))
+    if (reg3.count(&p) || r6Of(&p))
       continue;   // planRegionRegisters' register
     const bool reg = regionInit(p);
     // CR rule 6 (owner 2026-11-29, cq-zmsl2): in a classically bounded loop a register's chain, as a region register's, may
@@ -1067,6 +1076,7 @@ void Unit::planRuleSix(Loop &L, Case c) {
     if (!ok || (!rotated && (!liveAfterLoop(L, U) || copiedAtEnd(U))))
       continue;
     plan6.push_back({&p, ups, rotated, initDead(L, p.getIncomingValueForBlock(pre), &p)});
+  }
   }
 }
 

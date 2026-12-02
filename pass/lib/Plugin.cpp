@@ -45,6 +45,7 @@
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/DemandedBits.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/CFG.h"
@@ -1309,6 +1310,164 @@ bool selectOfUpdate(Function &F, LoopInfo &LI) {
   return changed;
 }
 
+// Is v quantum in some specialization of F (the preliminary taint, which answers for every value it saw)?
+bool quantumIn(const cq::TaintInfo &T, const Function &F, const Value *v) {
+  return any_of(T.specializations(), [&](const cq::Specialization &S) { return S.F == &F && T.isQuantum(v, S); });
+}
+
+// A constant global, never stored to: its loads read its initializer.
+const GlobalVariable *constantTable(const Value *p) {
+  auto *G = dyn_cast<GlobalVariable>(p);
+  return G && G->isConstant() && G->hasDefinitiveInitializer() ? G : nullptr;
+}
+
+// Is every value v takes, unsigned, below 2^k? Through zext, or, xor, select, lshr, `and` with a mask and phis; a phi met
+// again on its own cycle is assumed so (induction over the trips: every incoming is checked under that assumption).
+bool belowPow2(const Value *v, unsigned k, SmallPtrSetImpl<const PHINode *> &assumed) {
+  if (auto *c = dyn_cast<ConstantInt>(v))
+    return c->getValue().getActiveBits() <= k;
+  if (!v->getType()->isIntegerTy())
+    return false;
+  if (v->getType()->getIntegerBitWidth() <= k)
+    return true;
+  auto *I = dyn_cast<Instruction>(v);
+  if (!I)
+    return false;
+  auto below = [&](unsigned i) { return belowPow2(I->getOperand(i), k, assumed); };
+  switch (I->getOpcode()) {
+  case Instruction::ZExt: case Instruction::LShr:
+    return below(0);
+  case Instruction::Or: case Instruction::Xor:
+    return below(0) && below(1);
+  case Instruction::And:   // a constant mask only: a failed arm must not leave its phis assumed for the other
+    return isa<ConstantInt>(I->getOperand(1)) && below(1);
+  case Instruction::Select:
+    return below(1) && below(2);
+  case Instruction::PHI:
+    return !assumed.insert(cast<PHINode>(I)).second ||
+           all_of(cast<PHINode>(I)->incoming_values(), [&](const Value *x) { return belowPow2(x, k, assumed); });
+  default:
+    return false;
+  }
+}
+
+// cq-xdp8z (SPEC_ISSUES: rule 20, a constant table at a quantum index): `load (gep G, c..., i, c'...)`, G a constant
+// global, i the one quantum index, below 2^k (k <= 8) on every path, into an array of at least 2^k entries (or every
+// other index a constant: each entry folds), is the one-hot decode of i's k bits and the entries XORed under its lines:
+//   lines(0) = {1}; lines(j+1) = for each line l: hi = l & b_j, lo = l ^ hi   (k-1 levels of and_i1, 2^k - 2 in all)
+//   value = xor over v of (select line_v, G[...v...], 0)                       (CNOTs; a zero entry is nothing)
+// The same value (the lines are one-hot, i < 2^k). Loads in one block at one index share the lines, so they are made once
+// and uncomputed after the last reader (and_adj). An entry that folds is a literal; one that does not is a host load.
+bool unaryTableLoads(Function &F, const cq::TaintInfo &T) {
+  const DataLayout &DL = F.getDataLayout();
+  bool changed = false;
+  for (BasicBlock &BB : F) {
+    DenseMap<std::pair<Value *, unsigned>, SmallVector<Value *, 16>> decoded;   // (index, k) -> lines
+    for (Instruction &I : make_early_inc_range(BB)) {
+      auto *L = dyn_cast<LoadInst>(&I);
+      auto *G = L ? dyn_cast<GetElementPtrInst>(L->getPointerOperand()) : nullptr;
+      if (!L || !L->isSimple() || !L->getType()->isIntegerTy() || !G || !constantTable(G->getPointerOperand()) ||
+          G->getResultElementType() != L->getType())
+        continue;
+      // The quantum index: one, at an array position (not the pointer step).
+      unsigned pos = 0, n = G->getNumIndices();
+      bool other = false, constant = true;
+      for (unsigned j = 0; j < n; ++j) {
+        Value *x = G->getOperand(j + 1);
+        if (isa<Constant>(x))
+          continue;
+        if (quantumIn(T, F, x) && !pos && j)
+          pos = j;
+        else if (quantumIn(T, F, x))
+          other = true;
+        else
+          constant = false;
+      }
+      if (!pos || other)
+        continue;
+      Value *idx = G->getOperand(pos + 1);
+      SmallVector<Value *, 4> path(G->idx_begin(), G->idx_begin() + pos);
+      auto *AT = dyn_cast<ArrayType>(GetElementPtrInst::getIndexedType(G->getSourceElementType(), path));
+      if (!AT)
+        continue;
+      unsigned k = 1;
+      for (SmallPtrSet<const PHINode *, 8> assumed; k <= 8; ++k, assumed.clear())
+        if (belowPow2(idx, k, assumed))
+          break;
+      if (k > 8)
+        continue;
+      // The entries, v = 0 .. 2^k - 1: a fold (a literal; past the object poison, unreached: 0) or a host load.
+      SmallVector<Value *, 16> entry;
+      IRBuilder<> B(L);
+      SmallVector<Value *, 4> ix(G->indices());
+      for (uint64_t v = 0; v < (1ull << k); ++v) {
+        ix[pos] = ConstantInt::get(idx->getType(), v);
+        Value *e = nullptr;
+        if (constant) {
+          Constant *addr = ConstantExpr::getGetElementPtr(G->getSourceElementType(),
+                                                          cast<Constant>(G->getPointerOperand()),
+                                                          ArrayRef<Value *>(ix), G->isInBounds());
+          Constant *c = ConstantFoldLoadFromConstPtr(addr, L->getType(), DL);
+          if (c && (isa<PoisonValue>(c) || isa<UndefValue>(c)))
+            c = Constant::getNullValue(L->getType());
+          e = c && isa<ConstantInt>(c) ? c : nullptr;
+        }
+        if (!e && v >= AT->getNumElements())
+          break;
+        entry.push_back(e);
+      }
+      if (entry.size() < (1ull << k))
+        continue;
+      for (uint64_t v = 0; v < entry.size(); ++v)
+        if (!entry[v]) {
+          ix[pos] = ConstantInt::get(idx->getType(), v);
+          LoadInst *n = B.CreateAlignedLoad(L->getType(), B.CreateGEP(G->getSourceElementType(), G->getPointerOperand(),
+                                                                      ix, "", G->isInBounds()),
+                                            commonAlignment(L->getAlign(), DL.getTypeAllocSize(L->getType())));
+          n->copyMetadata(*L);
+          entry[v] = n;
+        }
+      // The lines of idx's low k bits (looked through a zext), shared in this block.
+      Value *x = idx;
+      for (auto *z = dyn_cast<ZExtInst>(x); z && z->getSrcTy()->getIntegerBitWidth() >= k; z = dyn_cast<ZExtInst>(x))
+        x = z->getOperand(0);
+      SmallVector<Value *, 16> &lines = decoded[{x, k}];
+      if (lines.empty()) {
+        lines.push_back(B.getTrue());
+        if (x->getType()->getIntegerBitWidth() > 8)
+          x = B.CreateTrunc(x, B.getInt8Ty());   // k <= 8 bits: the shifts at i8
+        for (unsigned j = 0; j < k; ++j) {
+          Value *s = j ? B.CreateLShr(x, j) : x;
+          Value *bit = s->getType()->isIntegerTy(1) ? s : B.CreateTrunc(s, B.getInt1Ty());
+          SmallVector<Value *, 16> next(lines.size() * 2);
+          for (unsigned v = 0; v < lines.size(); ++v) {
+            Value *l = lines[v];
+            Value *hi = isa<Constant>(l) ? bit : B.CreateAnd(l, bit);
+            next[v | (1u << j)] = hi;
+            next[v] = isa<Constant>(l) ? B.CreateNot(bit) : B.CreateXor(l, hi);
+          }
+          lines = std::move(next);
+        }
+      }
+      SmallVector<Value *, 16> terms;
+      for (uint64_t v = 0; v < entry.size(); ++v)
+        if (auto *c = dyn_cast<ConstantInt>(entry[v]); !c || !c->isZero())
+          terms.push_back(B.CreateSelect(lines[v], entry[v], Constant::getNullValue(L->getType())));
+      // A balanced XOR tree: k levels from a line to the value (a loop's trip-local test walks at most 16 users deep).
+      for (size_t w = 1; w < terms.size(); w *= 2)
+        for (size_t i = 0; i + w < terms.size(); i += 2 * w)
+          terms[i] = B.CreateXor(terms[i], terms[i + w]);
+      Value *acc = terms.empty() ? Constant::getNullValue(L->getType()) : terms[0];
+      acc->takeName(L);
+      L->replaceAllUsesWith(acc);
+      L->eraseFromParent();
+      RecursivelyDeleteTriviallyDeadInstructions(G);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 // cq-1arj3 (CR rules 3, 6, 14): clang -O1 carries an iM register whose width is no storage width (unsigned _BitInt(15))
 // through a loop as an iN phi, zext on entry and trunc or `and 2^M-1` around its updates. Where nothing reads more than the
 // low M bits of such a chain (DemandedBits), the chain is that register at iM: its phis and add/sub/xor/and/or/mul/select
@@ -1743,6 +1902,28 @@ struct CQLowerPass : PassInfoMixin<CQLowerPass> {
       for (Function &F : M)
         if (!F.isDeclaration() && (T.isTainted(F) || T.hasClone(F)))
           Tainted.push_back(&F);
+    }
+
+    // 1b'. Rule 20, constant tables (cq-xdp8z): a table load at a quantum index is the unary-iteration lookup. It reads the
+    // taint, so the taint is recomputed after.
+    {
+      bool tables = false;
+      for (Function *F : Tainted) {
+        if (!unaryTableLoads(*F, T))
+          continue;
+        trace("constant table loads: changed @" + F->getName());
+        tables = true;
+        FAM.invalidate(*F, PreservedAnalyses::none());
+      }
+      if (tables) {
+        CFGChanged = true;
+        T = cq::TaintInfo();
+        T = cq::computeTaint(M, TO);
+        Tainted.clear();
+        for (Function &F : M)
+          if (!F.isDeclaration() && (T.isTainted(F) || T.hasClone(F)))
+            Tainted.push_back(&F);
+      }
     }
 
     // 1c. CR rule 24 (eff-conc, Setjmp.h), in tainted functions: the thread calls as the sequential schedule, then

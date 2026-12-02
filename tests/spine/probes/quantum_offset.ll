@@ -1,7 +1,8 @@
 ; Rules 20, 21: a tainted index over a classical base is one bus load at an address rail; a classical choice of the
 ; base stays classical (the _hl literal); an index narrower than i64 is sext to i64 where -O1 wrote no cast.
 ; quantum index over a classical pointer) is rule 20's quantum-offset access of the object, not a
-@t = internal constant [8 x i32] [i32 3, i32 1, i32 4, i32 1, i32 5, i32 9, i32 2, i32 6]
+; @t is no constant: a constant table at a quantum index is the unary-iteration lookup (cq-xdp8z, tests/bus-alloc tables).
+@t = internal global [8 x i32] [i32 3, i32 1, i32 4, i32 1, i32 5, i32 9, i32 2, i32 6]
 @u = internal constant [8 x i32] [i32 2, i32 7, i32 1, i32 8, i32 2, i32 8, i32 1, i32 8]
 declare i8 @cq_theta_ui8(i8, double)
 declare i32 @cq_measure_si32(i32)

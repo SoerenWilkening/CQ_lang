@@ -27,6 +27,9 @@ twin too), a measured load measured on the cell handle; a load copy that stays (
 the value of a store) and a composite update under a predicate that keeps its swaps; each entry §6-equal (`--light`).
 probes/cell_reader.O1.ll (cq-xdp8z): rule 5's in-place form with changes whose stored zext is read outside the chain, and
 a load copy the next form un-copies only when nothing computed from it is read after the store; §6-equal (`--light`).
+probes/tables.O1.ll (cq-xdp8z): rule 20 constant tables (SPEC_ISSUES): a load at a quantum index is the unary-
+iteration lookup (and_i1 decode, CNOTs), two tables at one index share it, nothing of it is pushed in a classically
+bounded loop, in a cq_invert region too; each entry §6-equal (`--light`).
 probes/hostglobal.O1.ll (cq-q4yi5): rule 20 (c), an internal non-constant global filled by plain stores is host-resident
 (a classical angle, no bus access); a rail stored into one, a store under a quantum predicate, or a store in a _ctl clone
 puts it on the bus; a callee's plain load of such a global places its twin as a bus load does (hg_twin); each entry
@@ -188,7 +191,15 @@ CELL = {
     "ce_callee": ([r"call fastcc void @__cq_q_rot_\w+_ctl\(", r"call fastcc void @__cq_q_rd_\w+_unc\("], NO_BUS),
 }
 # cq-xdp8z: the in-place form with changes, its zext read outside the chain; T[idx] read after the next form's store
-CELL_READER = {"cr_reader": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", r"@cqrt_qram_load_i8\("], [])}
+CELL_READER = {"cr_reader": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", DECODE := r"@cq_template_and_i1\("],
+                             [r"@cqrt_qram_load_i8\("])}   # T[idx]: the constant-table lookup (cq-xdp8z), no bus load
+# cq-xdp8z (SPEC_ISSUES: rule 20 constant tables): entry -> (must, must not) in its lowered body.
+TABLES = {
+    "tb_one": ([DECODE], [r"@cqrt_qram_load_i8\("]),
+    "tb_two": ([DECODE], [r"@cqrt_qram_load_i8\("]),
+    "tb_loop": ([DECODE], [r"@cqrt_qram_load_i16\(", r"@cqrt_push\(i32 %\d+\)"]),   # trip flags are %from
+    "tb_inv": ([DECODE, r"@cqrt_invert_begin\("], [r"@cqrt_qram_load_i8\("]),
+}
 # The callees of ce_callee at a classical index: rot in place on the cell handle (its _ctl clone controlled), rd and its
 # twin reading two cell handles.
 CELL_CALLEES = {
@@ -435,6 +446,7 @@ def main():
     failures += check_hostload(a, "loadrelax", LOADRELAX)
     failures += check_hostload(a, "cell", CELL)
     failures += check_hostload(a, "cell_reader", CELL_READER)
+    failures += check_hostload(a, "tables", TABLES)
     failures += check_hostload(a, "hostglobal", HOSTGLOBAL)
     failures += check_argv(a)
     failures += check_cell_callees(a)
