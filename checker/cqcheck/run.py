@@ -580,10 +580,59 @@ def _build_locked(final: Path, lowered: Path, drv: str, triple: str, objs: Seque
 
 def _build_into(tmp: Path, lowered: Path, drv: str, triple: str, objs: Sequence[Path],
                 ctext: Optional[str], extra_sources: Sequence[Path], defined: Sequence[str] = ()) -> None:
-    """The toolchain steps of build: tmp/prog from the lowered module and the driver source."""
+    """The toolchain steps of build: tmp/prog from the lowered module (its driver-independent part from _steps) and the
+    driver source."""
     shutil.copy(lowered, tmp / "lowered.ll")
+    st = _steps(lowered, triple, objs, ctext, defined)
+    shutil.copy(st / "handle_rets.json", tmp / "handle_rets.json")
     dll = driver_ll(drv, triple)
     shutil.copy(dll, tmp / "driver.ll")
+    # the driver is linked as its object, compiled once per content (driver_obj, cq-8m6v), not
+    # linked into the module and compiled again with it; stubgen reads both modules, in link order
+    if ctext is not None:
+        (tmp / "c_module.ll").write_text(ctext)
+    _stubgen([st / "lowered.steps.ll", tmp / "driver.ll"], tmp / "c_module.ll" if ctext is not None else None,
+             tmp / "stubs.ll")
+    extra_objs = []
+    for i, e in enumerate(extra_sources):
+        o = tmp / f"extra{i}.o"
+        _sh([CLANG, "-std=c17", "-O1", "-w", "-target", triple, "-I", str(RT_DIR), "-c", str(e), "-o", str(o)])
+        extra_objs.append(str(o))
+    _sh([CLANG, "-O0", "-w", "-target", triple, *[str(o) for o in objs], *extra_objs, str(st / "lowered.o"), str(driver_obj(dll, triple)), "stubs.ll",
+         "-Wl,-U,___cqe_out_mem", "-Wl,-U,_cqrt_qram_object", "-Wl,-U,_cqrt_qram_unbound", "-Wl,-U,_cqrt_qram_pointer", "-Wl,-U,_cqrt_qram_data", "-lm", "-lc++", "-o", "prog"], cwd=tmp)
+
+
+def _steps(lowered: Path, triple: str, objs: Sequence[Path], ctext: Optional[str], defined: Sequence[str]) -> Path:
+    """The part of build no driver changes, cached by content: lowered.steps.ll (the module canonical, its classical
+    CR §2 rows and the checker's rewrites applied, the step counter added), handle_rets.json and lowered.o (the steps
+    module at -O0, as the program's link compiled it), so the entries of one lowered module share them."""
+    from cqcheck import drivers
+    h = hashlib.sha256()
+    for part in (_VERSION, "steps", triple, Path(lowered).read_text(), Path(__file__).read_text(),
+                 Path(drivers.__file__).read_text(), "\0none" if ctext is None else ctext, *[str(o) for o in objs],
+                 *defined):
+        h.update(part.encode())
+        h.update(b"\0")
+    final = _cache_root() / "steps" / h.hexdigest()[:24]
+    if (final / "lowered.o").exists():
+        cachegc.used(final)
+        return final
+    with key_lock(final):
+        if (final / "lowered.o").exists():
+            return final
+        tmp = Path(tempfile.mkdtemp(prefix="steps.", dir=_ensure(_cache_root() / "steps")))
+        try:
+            _steps_into(tmp, lowered, triple, objs, ctext, defined)
+        except BuildError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        _publish(tmp, final)
+    return final
+
+
+def _steps_into(tmp: Path, lowered: Path, triple: str, objs: Sequence[Path], ctext: Optional[str],
+                defined: Sequence[str]) -> None:
+    shutil.copy(lowered, tmp / "lowered.ll")
     # the lowered module in canonical text, then its classical CR §2 rows rewritten (cq-ltoq)
     _sh([LLVM_LINK, "-S", "lowered.ll", "-o", "lowered.canon.ll"], cwd=tmp)
     try:
@@ -616,19 +665,7 @@ def _build_into(tmp: Path, lowered: Path, drv: str, triple: str, objs: Sequence[
     # sancov declares its whole callback family; only trace_pc is called (core.c defines it)
     steps = re.sub(r"(?m)^declare [^\n]*@__sanitizer_cov_(?!trace_pc\()\w+\([^\n]*\n", "", steps)
     (tmp / "lowered.steps.ll").write_text(steps)
-    # the driver is linked as its object, compiled once per content (driver_obj, cq-8m6v), not
-    # linked into the module and compiled again with it; stubgen reads both modules, in link order
-    if ctext is not None:
-        (tmp / "c_module.ll").write_text(ctext)
-    _stubgen([tmp / "lowered.steps.ll", tmp / "driver.ll"], tmp / "c_module.ll" if ctext is not None else None,
-             tmp / "stubs.ll")
-    extra_objs = []
-    for i, e in enumerate(extra_sources):
-        o = tmp / f"extra{i}.o"
-        _sh([CLANG, "-std=c17", "-O1", "-w", "-target", triple, "-I", str(RT_DIR), "-c", str(e), "-o", str(o)])
-        extra_objs.append(str(o))
-    _sh([CLANG, "-O0", "-w", "-target", triple, *[str(o) for o in objs], *extra_objs, "lowered.steps.ll", str(driver_obj(dll, triple)), "stubs.ll",
-         "-Wl,-U,___cqe_out_mem", "-Wl,-U,_cqrt_qram_object", "-Wl,-U,_cqrt_qram_unbound", "-Wl,-U,_cqrt_qram_pointer", "-Wl,-U,_cqrt_qram_data", "-lm", "-lc++", "-o", "prog"], cwd=tmp)
+    _sh([CLANG, "-O0", "-w", "-target", triple, "-c", "lowered.steps.ll", "-o", "lowered.o"], cwd=tmp)
 
 
 def driver_ll(drv: str, triple: str) -> Path:

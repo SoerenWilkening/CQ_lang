@@ -120,5 +120,35 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(b"PASS", b.stdout)
 
 
+class TestPass(unittest.TestCase):
+    """tests/cqcached.py: a pass is replayed; a failure is never stored; a changed file under a --stat-dir or a changed
+    CQ* variable runs the command again."""
+
+    def test_pass_failure_and_key(self):
+        with tempfile.TemporaryDirectory(prefix="cq-testpass-") as t:
+            t = Path(t)
+            (t / "d").mkdir()
+            (t / "d" / "f").write_text("1")
+            env = dict(os.environ, CQE_CACHE=str(t / "cache"))
+            env.pop(V.OFF_ENV, None)
+            env.pop("CQ_TEST_KNOB", None)
+
+            def run(rc, **kw):
+                cmd = [sys.executable, str(ROOT / "tests" / "cqcached.py"), "--stat-dir", str(t / "d"), "--",
+                       sys.executable, "-c", f"import pathlib; p = pathlib.Path({str(t / 'n')!r}); "
+                       f"p.write_text(str(int(p.read_text() if p.exists() else 0) + 1)); print('out'); exit({rc})"]
+                r = subprocess.run(cmd, env=dict(env, **kw), capture_output=True, text=True)
+                return r.returncode, r.stdout, int((t / "n").read_text())
+
+            self.assertEqual(run(1), (1, "out\n", 1))
+            self.assertEqual(run(1), (1, "out\n", 2))           # a failure is never replayed
+            self.assertEqual(run(0), (0, "out\n", 3))
+            self.assertEqual(run(0), (0, "out\n", 3))           # replayed: the command did not run
+            self.assertEqual(run(0, CQ_TEST_KNOB="x"), (0, "out\n", 4))
+            os.utime(t / "d" / "f", ns=(1, 1))
+            self.assertEqual(run(0), (0, "out\n", 5))
+            self.assertEqual(run(0, **{V.OFF_ENV: "1"}), (0, "out\n", 6))
+
+
 if __name__ == "__main__":
     unittest.main()

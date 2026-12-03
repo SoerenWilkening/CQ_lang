@@ -20,6 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ktrips  # noqa: E402
 from ktrips import body  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SURFACE = re.compile(r"call [^@]*@(cq_theta_\w+|cq_measure_\w+|cq_phi|__cq_invert_\w+)\(")
 
@@ -313,7 +316,23 @@ def other_register(fn_body: str):
                   f"{m.group(2)}\n  {m.group(1)}%cq.reg{m.group(3)}", fn_body, count=1)
 
 
-def mutants(a, probe: Path, mod: str, out: Path) -> int:
+# probe -> entry -> targeted inputs (cqcheck user --args: the classical arguments in order, then the cq_theta site's
+# substituted value per reach) that reach what light sampling does not: table_k6's received K 6 and 2 differ from the
+# callee's own 4 only on a run of more than 4 (more than 1) trips; a = 1 and x = 0xfffffffb run 5 (x grows by 1 to the wrap),
+# so the cut decides the result; x = 0xfffffffe runs exactly 2 (the mutants own_k and recv_k_cut1; samples full sampling's trip
+# search found).
+TARGETED = {
+    "table_k6": {"tk6_f": ["0,0x3fe9002c5fbed440,1;tk6_f:0=0xfffffffb/0xfffffff5"],
+                 "tk2_f": ["8,0xbfd47553692a6000,1;tk2_f:0=0xfffffffe/0xfffffffe"]},
+}
+
+
+def targeted(stem: str, entry: str) -> list:
+    return [x for v in TARGETED.get(stem, {}).get(entry, []) for x in ("--args", v)]
+
+
+def mutants(a, probe: Path, mod: str, out: Path, only=None) -> int:
+    """The probe's MUTANTS (`only`: that one), each rejected by §6."""
     failures = 0
     stem = probe.name.replace(".O1.ll", "")
     if stem in NAMED and MUTANTS.get(stem):
@@ -321,6 +340,8 @@ def mutants(a, probe: Path, mod: str, out: Path) -> int:
         mod = subprocess.run([a.opt, "-passes=instnamer", "-S", "-"], input=mod, capture_output=True, text=True,
                              check=True).stdout
     for e, name, old, new in MUTANTS.get(stem, []):
+        if only is not None and name != only:
+            continue
         e, _, entry = e.partition("@")   # "fn@entry": the mutated function is not the entry checked
         entry = entry or e.split("+")[0]
         m, missing = mod, []
@@ -343,7 +364,7 @@ def mutants(a, probe: Path, mod: str, out: Path) -> int:
             failures += 1
             continue
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
-                            str(low), "--entry", entry], capture_output=True, text=True, cwd=ROOT / "checker",
+                            str(low), "--entry", entry, *targeted(stem, entry)], capture_output=True, text=True, cwd=ROOT / "checker",
                             timeout=a.timeout)
         rejected = c.returncode == 1 and "FAIL" in c.stdout
         print(("ok   " if rejected else "FAIL ") + f"{probe.name} mutant {name}: "
@@ -375,73 +396,76 @@ def entries(o1: str):
             if "noinline" not in m.group(0)]
 
 
-def one(a, probe: Path) -> int:
-    out = ROOT / "build" / "tests" / "loops-cutoff" / "out"
-    out.mkdir(parents=True, exist_ok=True)
+def lower(a, probe: Path, out: Path):
+    """The probe through cq-lower (its built-in structural verifier) and plain cq-verify into `out`: the lowered path, or
+    None after a FAIL line."""
     lowered = out / probe.name.replace(".O1.ll", ".lowered.ll")
     r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(probe), "-o",
                         str(lowered)], capture_output=True, text=True)
     if r.returncode != 0:
         print(f"FAIL {probe.name} cq-lower: " + (r.stderr.strip().splitlines() or ["?"])[0])
-        return 1
+        return None
     v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
                         str(lowered)], capture_output=True, text=True)
     if v.returncode != 0:
         print(f"FAIL {probe.name} cq-verify: " + (v.stderr.strip().splitlines() or ["?"])[0])
-        return 1
+        return None
+    return lowered
+
+
+def check_entry(a, probe: Path, lowered: Path, e: str) -> int:
+    """The checks on one entry of the lowered probe (its counts, no surface call, §6 against the C program)."""
     mod = lowered.read_text()
-    failures = 0
-    for e in (a.entry or entries(probe.read_text())):
-        why = []
-        b = body(mod, e)
-        if not b:
-            why.append("no lowered body")
-        if SURFACE.search(b):
-            why.append("a CQ.h surface call is left")
-        # The counts are of executions with no received K, read from the CFG (ktrips.runs, cq-9kcq): a site of a rolled
-        # trip runs once per trip of the trip counter.
-        for spec in a.measures_in or []:
-            fn, n = spec.split("=")
-            got = measures(body(mod, fn))
-            if got != int(n):
-                why.append(f"{got} cqrt_measure runs in @{fn}, not {n}")
-        for spec in a.br_in or []:
-            fn, n = spec.split("=")
-            got = ktrips.runs(body(mod, fn), r"^  br i1 ", skip_latches=True)
-            if got is None or got < int(n):
-                why.append(f"{got} conditional br runs in @{fn}, fewer than {n}")
-        for spec in a.test_br_in or []:
-            fn, n = spec.split("=")
-            got = test_brs(body(mod, fn))
-            if got != int(n):
-                why.append(f"{got} runs of a br on a classical icmp in @{fn}, not {n}")
-        for spec in a.calls_in or []:
-            fn, callee, n = spec.split("=")
-            got = ktrips.runs(body(mod, fn), r"call [^@\n]*@" + re.escape(callee) + r"\(")
-            if got != int(n):
-                why.append(f"{got} runs of a call of @{callee} in @{fn}, not {n}")
-        if a.measures is not None and measures(b) != a.measures:
-            why.append(f"{measures(b)} cqrt_measure runs, not {a.measures}")
-        if a.measures is not None and re.search(r"^define [^\n]*_unc\(.*?^}", mod, re.S | re.M) and any(
-                "cqrt_measure" in t for t in re.findall(r"^define [^\n]*_unc\(.*?^}", mod, re.S | re.M)):
-            why.append("a twin measures")
-        try:
-            c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
-                                str(lowered), "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker",
-                               timeout=a.timeout)
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
-        except subprocess.TimeoutExpired:
-            why.append("§6 against the C program: timed out")
-        print(("FAIL " if why else "ok   ") + probe.name + " " + e + ("" if not why else ": " + "; ".join(why)))
-        failures += bool(why)
-    return failures + mutants(a, probe, mod, out)
+    why = []
+    b = body(mod, e)
+    if not b:
+        why.append("no lowered body")
+    if SURFACE.search(b):
+        why.append("a CQ.h surface call is left")
+    # The counts are of executions with no received K, read from the CFG (ktrips.runs, cq-9kcq): a site of a rolled
+    # trip runs once per trip of the trip counter.
+    for spec in a.measures_in or []:
+        fn, n = spec.split("=")
+        got = measures(body(mod, fn))
+        if got != int(n):
+            why.append(f"{got} cqrt_measure runs in @{fn}, not {n}")
+    for spec in a.br_in or []:
+        fn, n = spec.split("=")
+        got = ktrips.runs(body(mod, fn), r"^  br i1 ", skip_latches=True)
+        if got is None or got < int(n):
+            why.append(f"{got} conditional br runs in @{fn}, fewer than {n}")
+    for spec in a.test_br_in or []:
+        fn, n = spec.split("=")
+        got = test_brs(body(mod, fn))
+        if got != int(n):
+            why.append(f"{got} runs of a br on a classical icmp in @{fn}, not {n}")
+    for spec in a.calls_in or []:
+        fn, callee, n = spec.split("=")
+        got = ktrips.runs(body(mod, fn), r"call [^@\n]*@" + re.escape(callee) + r"\(")
+        if got != int(n):
+            why.append(f"{got} runs of a call of @{callee} in @{fn}, not {n}")
+    if a.measures is not None and measures(b) != a.measures:
+        why.append(f"{measures(b)} cqrt_measure runs, not {a.measures}")
+    if a.measures is not None and re.search(r"^define [^\n]*_unc\(.*?^}", mod, re.S | re.M) and any(
+            "cqrt_measure" in t for t in re.findall(r"^define [^\n]*_unc\(.*?^}", mod, re.S | re.M)):
+        why.append("a twin measures")
+    try:
+        c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
+                            str(lowered), "--entry", e, *targeted(probe.name.replace(".O1.ll", ""), e)],
+                           capture_output=True, text=True, cwd=ROOT / "checker", timeout=a.timeout)
+        if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+            why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
+    except subprocess.TimeoutExpired:
+        why.append("§6 against the C program: timed out")
+    print(("FAIL " if why else "ok   ") + probe.name + " " + e + ("" if not why else ": " + "; ".join(why)))
+    return int(bool(why))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    cqtest.add_args(ap)
     ap.add_argument("--entry", action="append")
     ap.add_argument("--measures", type=int, help="the cqrt_measure runs of each entry (a K-loop's trips counted, a "
                     "rail made before the loop re-read); no twin may hold one")
@@ -459,7 +483,36 @@ def main() -> int:
     a = ap.parse_args()
     if a.table_k is not None:
         ktrips.TABLE_K = a.table_k
-    fails = sum(one(a, Path(p).resolve()) for p in a.probes)
+    out = ROOT / "build" / "tests" / "loops-cutoff" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    done = {}
+
+    def low(probe: Path, d: Path):
+        """lower() once per probe and output directory (the units of one run share it)."""
+        if (probe, d) not in done:
+            done[(probe, d)] = lower(a, probe, d)
+        return done[(probe, d)]
+
+    def entry_unit(probe, e, k):
+        lw = low(probe, cqtest.unit_out(a, out, k))
+        return 1 if lw is None else check_entry(a, probe, lw, e)
+
+    def mutant_unit(probe, name, k):
+        d = cqtest.unit_out(a, out, k)
+        lw = low(probe, d)
+        return 1 if lw is None else mutants(a, probe, lw.read_text(), d, only=name)
+
+    # one unit per entry and per mutant (a ctest test each: cq_add_unit_tests); the rest: each probe lowers and verifies
+    units = []
+    probes = [Path(x).resolve() for x in a.probes]
+    for probe in probes:
+        stem = probe.name.replace(".O1.ll", "")
+        for e in (a.entry or entries(probe.read_text())):
+            units.append((f"{stem}:{e}", lambda probe=probe, e=e, k=f"{stem}:{e}": entry_unit(probe, e, k)))
+        for _, name, _, _ in MUTANTS.get(stem, []):
+            units.append((f"{stem}:mutant:{name}", lambda probe=probe, name=name, k=f"{stem}:mutant:{name}":
+                          mutant_unit(probe, name, k)))
+    fails = cqtest.run(a, units, lambda: sum(low(x, out) is None for x in probes))
     return 1 if fails else 0
 
 

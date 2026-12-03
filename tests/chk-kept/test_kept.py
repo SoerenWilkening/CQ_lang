@@ -21,6 +21,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+import cqtest  # noqa: E402
 SRC = Path(__file__).parent / "src"
 CALLS = ROOT / "tests" / "calls" / "probes"
 SAMPLES = 16
@@ -225,11 +227,11 @@ MUTANTS = [
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
     ap.add_argument("--only", help="regex over the case names")
+    cqtest.add_args(ap)
     a = ap.parse_args()
-    bad = 0
 
     def lower(stem, tmp):
         out = Path(tmp) / (stem.name + ".lowered.ll")
@@ -243,22 +245,29 @@ def main():
                            cwd=ROOT / "checker", capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
-    with tempfile.TemporaryDirectory() as tmp:
-        for stem, entry in GOOD:
-            if a.only and not re.search(a.only, entry):
-                continue
+    def good(stem, entry):
+        with tempfile.TemporaryDirectory() as tmp:
             rc, text = user(stem, lower(stem, tmp), entry)
-            print(("ok   " if rc == 0 else "FAIL ") + f"good {entry}" + ("" if rc == 0 else ": " + text.strip()[-400:]))
-            bad += rc != 0
-        for name, stem, entry, mutate in MUTANTS:
-            if a.only and not re.search(a.only, name):
-                continue
+        print(("ok   " if rc == 0 else "FAIL ") + f"good {entry}" + ("" if rc == 0 else ": " + text.strip()[-400:]))
+        return rc != 0
+
+    def mutant(name, stem, entry, mutate):
+        with tempfile.TemporaryDirectory() as tmp:
             low = lower(stem, tmp)
             low.write_text(mutate(low.read_text()))
             rc, text = user(stem, low, entry)
-            good = rc == 1 and (("memory output" if name.startswith("rule24") else "a leak; cq-tt2j") in text)
-            print(("ok   " if good else "FAIL ") + f"mutant {name}" + ("" if good else f": exit {rc}: " + text.strip()[-400:]))
-            bad += not good
+        ok = rc == 1 and (("memory output" if name.startswith("rule24") else "a leak; cq-tt2j") in text)
+        print(("ok   " if ok else "FAIL ") + f"mutant {name}" + ("" if ok else f": exit {rc}: " + text.strip()[-400:]))
+        return not ok
+
+    # one unit per case (a ctest test each: cq_add_unit_tests)
+    units = [(f"good:{entry}", lambda stem=stem, entry=entry: good(stem, entry))
+             for stem, entry in GOOD if not (a.only and not re.search(a.only, entry))]
+    units += [(f"mutant:{name}", lambda m=m: mutant(*m))
+              for m in MUTANTS for name in [m[0]] if not (a.only and not re.search(a.only, name))]
+    bad = cqtest.run(a, units)
+    if a.list:
+        return 0
     print("FAILED" if bad else "ok")
     return 1 if bad else 0
 

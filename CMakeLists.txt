@@ -50,38 +50,54 @@ function(cq_add_unit_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-# cq_add_python_unit_classes(<prefix> <script> <workdir> <env>): one test <prefix>-<Class> per
+# cq_add_python_unit_classes(<prefix> <script> <workdir> <env> [<dir>...]): one test <prefix>-<Class> per
 # unittest.TestCase class of <script>, each under heavy.sh's cap on its own (cq-fbii, owner
 # 2026-11-01: a suite that only passes per class is registered per class). New classes register on
-# the next configure.
+# the next configure. A class's pass is replayed while nothing it reads changed (tests/cqcached.py: the checker, the
+# script's directory and each further <dir> it reads, pass/, the built plugin, the spec pins, the toolchain).
 function(cq_add_python_unit_classes prefix script workdir env)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}")
   file(STRINGS "${script}" lines REGEX "^class [A-Za-z0-9_]+\\(unittest\\.TestCase\\)")
   if(NOT lines)
     message(FATAL_ERROR "cq: no unittest.TestCase class in ${script}")
   endif()
+  get_filename_component(sdir "${script}" DIRECTORY)
+  set(dirs --dir ${sdir})
+  foreach(d ${ARGN})
+    list(APPEND dirs --dir ${d})
+  endforeach()
   foreach(l ${lines})
     string(REGEX REPLACE "^class ([A-Za-z0-9_]+).*" "\\1" cls "${l}")
     add_test(NAME ${prefix}-${cls}
-      COMMAND ${Python3_EXECUTABLE} ${script} -v ${cls}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/cqcached.py ${dirs} --plugin $<TARGET_FILE:CQLower> --
+              ${Python3_EXECUTABLE} ${script} -v ${cls}
       WORKING_DIRECTORY ${workdir})
     set_tests_properties(${prefix}-${cls} PROPERTIES ENVIRONMENT "${env}" TIMEOUT 600)
   endforeach()
 endfunction()
 
-# cq_add_unit_tests(<suite> <script> DEPENDS <globs...> [ENV <var=value...>] ARGS <args...>): one ctest test
-# <suite>.<key> per unit key `<script> --list` prints (tests/cqtest.py; --list takes no other argument), run as
-# `<script> <args> --unit <key>`, and the test <suite> as `<script> <args> --rest` (the checks that are not a unit).
+# cq_add_unit_tests(<suite> <script> DEPENDS <globs...> [ENV <var=value...>] ARGS <args...> [LIST_ARGS <args...>]): one
+# ctest test <suite>.<key> per unit key `<script> --list <list args>` prints (tests/cqtest.py; LIST_ARGS: the arguments that
+# decide the units, read at configure time, so no generator expression), run as `<script> <args> <list args> --unit <key>`,
+# and the test <suite> as `<script> <args> <list args> --rest` (the checks that are not a unit).
 # The list is read at configure time, and again when the script or a file matching a DEPENDS glob changes. Every test
 # runs with CQCHECK_JOBS=1 (ctest -j is the parallelism: no test fans out checker workers) and label sec6.
 # Light sampling under ctest, always (owner): CQ_TEST_LIGHT=1 makes every `cqcheck user` run of these suites `--light` (no
 # trip-count or totalization search) with CQ_QUICK=1's sample counts (tests/cqtest.py). `CQ_TEST_FULL=1 ctest -L sec6` is
 # an explicit opt-in to full sampling that no default path runs.
 function(cq_add_unit_tests suite script)
-  cmake_parse_arguments(U "" "" "DEPENDS;ENV;ARGS" ${ARGN})
-  file(GLOB deps CONFIGURE_DEPENDS ${U_DEPENDS})
+  cmake_parse_arguments(U "" "" "DEPENDS;ENV;ARGS;LIST_ARGS" ${ARGN})
+  set(deps "")
+  if(U_DEPENDS)
+    file(GLOB deps CONFIGURE_DEPENDS ${U_DEPENDS})
+  endif()
+  foreach(a ${U_LIST_ARGS})   # a file among the list arguments (a probe) decides the units too
+    if(IS_ABSOLUTE "${a}" AND EXISTS "${a}")
+      list(APPEND deps "${a}")
+    endif()
+  endforeach()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}" "${CMAKE_SOURCE_DIR}/tests/cqtest.py" ${deps})
-  execute_process(COMMAND ${Python3_EXECUTABLE} ${script} --list
+  execute_process(COMMAND ${Python3_EXECUTABLE} ${script} --list ${U_LIST_ARGS}
     OUTPUT_VARIABLE keys RESULT_VARIABLE rc ERROR_VARIABLE err WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   if(NOT rc EQUAL 0)
     message(FATAL_ERROR "cq: ${script} --list failed: ${err}")
@@ -89,12 +105,17 @@ function(cq_add_unit_tests suite script)
   string(STRIP "${keys}" keys)
   string(REPLACE "\n" ";" keys "${keys}")
   set(env "CQCHECK_JOBS=1;CQ_TEST_LIGHT=1" ${U_ENV})
+  # a pass is replayed while nothing it reads changed (tests/cqcached.py: the checker, pass/, the built plugin, every
+  # file's stat under tests/ and driver/, the spec pins, the toolchain)
+  set(cached ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/cqcached.py --stat-dir ${CMAKE_SOURCE_DIR}/tests
+      --stat-dir ${CMAKE_SOURCE_DIR}/driver --plugin $<TARGET_FILE:CQLower> --)
   foreach(k ${keys})
-    add_test(NAME ${suite}.${k} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} --unit ${k}
+    add_test(NAME ${suite}.${k} COMMAND ${cached} ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --unit ${k}
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(${suite}.${k} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
   endforeach()
-  add_test(NAME ${suite} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} --rest WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  add_test(NAME ${suite} COMMAND ${cached} ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --rest
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   set_tests_properties(${suite} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
 endfunction()
 
@@ -102,6 +123,13 @@ file(GLOB CQ_TEST_CMAKE CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*/CMakeList
 foreach(f ${CQ_TEST_CMAKE})
   get_filename_component(d "${f}" DIRECTORY)
   add_subdirectory("${d}")
+  # Light under ctest, every test (owner): `cqcheck user` reads CQ_TEST_LIGHT=1 as --light with CQ_QUICK's sample counts
+  # (cli.test_light); CQ_TEST_FULL=1 in ctest's environment is the explicit opt-in to full sampling. CQCHECK_JOBS=1:
+  # ctest -j is the parallelism, no test fans out checker workers.
+  get_property(cq_dir_tests DIRECTORY "${d}" PROPERTY TESTS)
+  foreach(t ${cq_dir_tests})
+    set_property(TEST ${t} DIRECTORY "${d}" APPEND PROPERTY ENVIRONMENT "CQ_TEST_LIGHT=1;CQCHECK_JOBS=1")
+  endforeach()
 endforeach()
 
 add_custom_target(check-spec

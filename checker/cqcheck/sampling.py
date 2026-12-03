@@ -2127,7 +2127,19 @@ _LD: List[List[str]] = []
 
 def _ld_command(objs: Sequence[str], out: str) -> List[str]:
     """The link job clang runs for `clang -target x86_64-apple-macosx <objs> -lm -o <out>` (taken from
-    `clang -###` once per process), run without the clang driver's start (~0.3 s per call)."""
+    `clang -###` once per clang binary, kept in the tool cache), run without the clang driver's start (~0.3 s per call)."""
+    if not _LD:
+        from cqcheck import run as _run
+        clang = LLVM_BIN / "clang"
+        st = clang.stat()
+        import platform   # the job names the SDK and the OS version it links for
+        h = hashlib.sha256(f"{clang.resolve()}\0{st.st_size}\0{st.st_mtime_ns}\0{platform.platform()}\0"
+                           f"{platform.mac_ver()[0]}".encode()).hexdigest()[:20]
+        kept = _run.tool_root() / "probe-ld" / f"{h}.json"
+        try:
+            _LD.append(json.loads(kept.read_text()))
+        except (OSError, ValueError):
+            pass
     if not _LD:
         with tempfile.TemporaryDirectory(prefix="cqd-ld-") as d:
             o = Path(d) / "cqd_in.o"
@@ -2139,6 +2151,10 @@ def _ld_command(objs: Sequence[str], out: str) -> List[str]:
             if r.returncode != 0 or str(o) not in cmd or "cqd_out" not in cmd:
                 D.unimplemented(f"probe link: cannot read the link job of clang -###:\n{r.stderr[-3000:]}")
             _LD.append(cmd)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            tmp = kept.with_name(f"{kept.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(cmd))
+            os.replace(tmp, kept)
     cmd = []
     for x in _LD[0]:
         if x.endswith("cqd_in.o"):
@@ -2283,13 +2299,30 @@ class ProbeBuild:
             D.unimplemented(f"{self.spec.example}: probe build failed ({src}):\n{r.stderr[-3000:]}")
         return obj
 
+    def _compile_cached(self, src: str) -> str:
+        """_compile, its object kept in the sample cache by content: the probe module is often the same for the entries
+        of one program (cqcheck user), whose drivers differ."""
+        text = (self.work / src).read_bytes()
+        h = hashlib.sha256(b"\0".join([_PROBE_VERSION.encode(), str(LLVM_BIN).encode(), " ".join(_CC).encode(), text]))
+        final = _cache_dir() / "probe" / f"{h.hexdigest()[:24]}.o"
+        if final.exists():
+            from cqcheck import cachegc
+            cachegc.used(final)
+            return str(final)
+        obj = self._compile(src)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        tmp = final.with_name(f"{final.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        shutil.copy2(obj, tmp)
+        os.replace(tmp, final)
+        return obj
+
     def _link(self):
         w = self.work
         # the two compiles are independent: run side by side (cq-8m6v); a failure is reported as the
         # first in this order would be
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=2) as ex:
-            fp = ex.submit(self._compile, "probe.ll")
+            fp = ex.submit(self._compile_cached, "probe.ll")
             fd = ex.submit(self._compile, "driver.c", "-include", "stdbool.h")
         objs = [fp.result(), fd.result(), str(_rt_object())]
         if self.fx:
@@ -3860,12 +3893,19 @@ def _cache_dir() -> Path:
 # probe-build search (no totalization rows, no loop-trip inputs). A smoke check that catches wrong scripts, never
 # the blocker itself. Set by cqcheck user --light.
 LIGHT = False
+# Targeted inputs (cqcheck user --args: a test's case its light sampling does not reach): each (values, subst): values
+# (bit patterns as ints) for the classical scalar arguments of a call, in order, kept as the seeded classical set is
+# (inside the C program's domain); subst {site key: [value per reach]}, when given, also the sample with those cq_theta
+# substitutions on those arguments, domain-filtered like every substitution sample.
+EXTRA_ARGS: List[Tuple[List[int], Dict[str, List[int]]]] = []
 
 
 def _cache_key(spec: DriverSpec, example_dir: Path, exempt_baseline: bool = True) -> str:
     h = hashlib.sha256()
     if LIGHT:
         h.update(b"light\n")
+    if EXTRA_ARGS:
+        h.update(f"args {EXTRA_ARGS}\n".encode())
     if not exempt_baseline:
         h.update(b"baseline-filtered\n")      # cqcheck user (cq-sujz); the corpus key adds nothing
     h.update(b"full\n" if full_mode() else b"quick\n" if quick_mode() else b"default\n")   # the mode
@@ -3947,6 +3987,9 @@ def build_sample_set(spec: DriverSpec, example_dir: Path, exempt_baseline: bool 
             cands = [(ci, a) for a in cc[ci]]
             obs = searcher.observe(cands)
             kept = [g.add(c, a) for (c, a), o in zip(cands, obs) if searcher.valid(o)][:n_random_classical()]
+            if EXTRA_ARGS:
+                xa = [(ci, g.with_values(ci, dict(zip(cs, vals)))) for vals, _ in EXTRA_ARGS]
+                kept += [g.add(c, a) for (c, a), o in zip(xa, searcher.observe(xa)) if searcher.valid(o)]
             # cq-qdpd: each kept classical tuple with CROSS_Q further quantum values, so a group (one
             # classical tuple) holds several quantum inputs and a phase is "global" only when it
             # really is constant over them (a group of one makes every phase global)
@@ -4089,6 +4132,18 @@ def build_sample_set(spec: DriverSpec, example_dir: Path, exempt_baseline: bool 
     for ci, names in unreached.items():
         if names:
             pc["edge"].setdefault(str(ci), {"empty": "no edge sample"})["unreached_sites"] = names
+
+    for vals, sub in EXTRA_ARGS:
+        for ci, sts in sites.items():
+            by_key = {st.key(): st for st in sts}
+            s = {k: [_site_hex(by_key[k], v) for v in vs] if len(vs) > 1 else _site_hex(by_key[k], vs[0])
+                 for k, vs in sub.items() if k in by_key}
+            if s:
+                i = g.add_subst(ci, g.with_values(ci, dict(zip(g.classical_slots(ci), vals))), s)
+                e = pc["edge"].setdefault(str(ci), {})
+                e.pop("empty", None)
+                e.setdefault("samples", []).append(i)
+                e["targeted"] = e.get("targeted", 0) + 1
 
     if getattr(g, "sindex", None):
         drop_subst_out_of_domain(g, pc, spec, example_dir, sites, seed)
