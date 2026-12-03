@@ -7,6 +7,14 @@
 
 static int sz[4] = {2, 1, 0, 2};
 __attribute__((noinline)) int genr(unsigned char *b) { return sz[*b]; }
+/* g_list: a generator that also stores a list in a rolled loop writes memory, so its `_keep` clone has no twin and swaps
+ * its table result (a rule-6 image) into a tape rail (CR rule 5 Call result); the inverse run swaps it back before it
+ * undoes what made it. Before the checker fix: dirty_free of that image at 0 (the replay took the copy-in as no write). */
+static unsigned char tab[4][2] = {{1, 2}, {3, 0}, {0, 0}, {2, 1}};
+__attribute__((noinline)) int gen(unsigned char *b, unsigned char l[2]) {
+    for (int i = 0; i < 2; i++) l[i] = tab[*b][i];
+    return sz[*b];
+}
 
 int g_res(void) {
     bool c = 0, b0 = 0, b1 = 0;
@@ -19,3 +27,32 @@ int g_res(void) {
     if (c) { cq_invert_begin(); cq_tape_begin(1); size ^= genr(&b); cq_tape_end(); cq_invert_end(); }
     return cq_measure(size);
 }
+
+int g_list(void) {
+    bool c = 0, b0 = 0, b1 = 0;
+    cq_theta(&c, 1.0);
+    cq_theta(&b0, 1.0);
+    cq_theta(&b1, 1.0);
+    unsigned char b = (unsigned char)(b0 + 2 * b1);
+    unsigned char list[2] = {0};
+    if (c) { cq_tape_begin(1); gen(&b, list); cq_tape_end(); }
+    if (c) { cq_invert_begin(); cq_tape_begin(1); gen(&b, list); cq_tape_end(); cq_invert_end(); }
+    return 8 * cq_measure(list[0]) + 64 * cq_measure(list[1]);
+}
+
+/* g_tid: the tape id is a formal. In tid_run's all-ones table clone (CR §1.4: every externally visible function has one,
+ * `main` included, whose argv is then a rail) the id is quantum: that clone opens no region and is lowered as outside
+ * one (SPEC_ISSUES.md). Before: the structural verifier rejected cqrt_keep_begin with a handle (the Algorithms walk's
+ * test_walk with k from argv). */
+__attribute__((noinline)) int tid_run(int k) {
+    bool c = 0, b0 = 0, b1 = 0;
+    cq_theta(&c, 1.0);
+    cq_theta(&b0, 1.0);
+    cq_theta(&b1, 1.0);
+    unsigned char b = (unsigned char)(b0 + 2 * b1);
+    int size = 0;
+    if (c) { cq_tape_begin(k + 1); size ^= genr(&b); cq_tape_end(); }
+    if (c) { cq_invert_begin(); cq_tape_begin(k + 1); size ^= genr(&b); cq_tape_end(); cq_invert_end(); }
+    return cq_measure(size);
+}
+int g_tid(void) { return tid_run(2); }

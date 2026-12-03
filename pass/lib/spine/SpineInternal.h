@@ -294,6 +294,9 @@ Shared &shared(LoweringContext &);
 // cq-4xyix (CR rule 5 Tape region): is the original instruction I (default: the one being lowered) inside a tape region:
 // every instruction of a `_keep` clone, and one between the markers in the IR the compiler receives.
 bool tapeAt(LoweringContext &, const llvm::Instruction *I = nullptr);
+// A tape id quantum in this clone (a formal of a table clone, CR §1.4): the function's markers open no tape region there
+// and its code is lowered as outside one (rule 5 sentences 1 to 3; SPEC_ISSUES.md). Taint decides the same (inTapeRegion).
+bool quantumTapeId(LoweringContext &);
 // The shared dt(F) / li(F) while F is the frozen original of the construct() run (cq::frozenEpoch), else ones of the
 // caller's own built in `own` / `ownLI` (a function that may be edited, or outside the walk).
 inline llvm::DominatorTree &dtOrOwn(Shared &sh, const llvm::Function &F, std::optional<llvm::DominatorTree> &own) {

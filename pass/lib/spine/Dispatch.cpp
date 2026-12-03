@@ -447,13 +447,11 @@ void lowerCall(LoweringContext &ctx, CallBase &CB) {
     // cq-4xyix (CR rule 5 Tape region, §1.3, BACKEND_ABI §1.16): keep_begin(id) / keep_end() at the marker's position,
     // events of the host execution like rule 17's markers (CQ.h's fences beside them are consumed: isMarkerFence). What
     // lies inside is decided statically (tapeAt): the code between the markers and every `_keep` clone.
+    if (quantumTapeId(ctx))   // no region in this clone: the markers emit nothing
+      return;
     SmallVector<Value *, 1> args;
-    if (c == Class::TapeBegin) {
-      Operand id = ctx.operand(CB.getArgOperand(0));
-      if (id.handle)
-        noteUnbuilt("eff-keep: a quantum tape id (CQ.h: a classical int)", &CB);
-      args.push_back(id.v);
-    }
+    if (c == Class::TapeBegin)
+      args.push_back(ctx.operand(CB.getArgOperand(0)).v);
     ctx.B().CreateCall(abi::declare(ctx.M, abi::CoreSpec{c == Class::TapeBegin ? abi::Core::KeepBegin
                                                                                : abi::Core::KeepEnd}),
                        args);
