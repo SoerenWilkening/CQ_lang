@@ -411,12 +411,11 @@ def main() -> int:
     def kept_unit(probe, e, kept, pick, label, k):
         d = cqtest.unit_out(a, out, k)
         lowered = d / (probe.stem + ".lowered.ll")
-        if not lowered.exists():
-            r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(probe), "-o",
-                                str(lowered)], capture_output=True, text=True)
-            if r.returncode != 0:
-                print("FAIL cq-lower " + probe.name + ": " + (r.stderr.strip().splitlines() or ["?"])[0], flush=True)
-                return 1
+        r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(probe), "-o",
+                            str(lowered)], capture_output=True, text=True)
+        if r.returncode != 0:
+            print("FAIL cq-lower " + probe.name + ": " + (r.stderr.strip().splitlines() or ["?"])[0], flush=True)
+            return 1
         why = check_kept(probe, lowered, e, kept, pick)
         print(("FAIL " if why else "ok   ") + e + label + ("" if not why else ": " + why), flush=True)
         return bool(why)
