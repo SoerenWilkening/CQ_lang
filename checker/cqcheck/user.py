@@ -22,7 +22,7 @@ constant over the substituted values with the arguments fixed).
 
 The DriverSpec is the one a drivers.txt line would give, written from the entry's IR signature:
 the line `00_user_<entry>|<prototype>|<entry>(<baseline>)|<setup>` sits in a work tree laid out as a
-CQ_spec checkout (`_tools/drivers.txt`, `examples/00_user_<entry>/<base>.O1.ll`), which is where
+CQ_spec checkout (`_tools/drivers.txt`, `examples/00_user_<entry>/user.O1.ll`), which is where
 sampling reads it (Z1.1). The prototype spells each IR parameter type as the C type with the same
 calling convention (iN with signext/zeroext as the signed/unsigned C integer, half/float/double/
 x86_fp80, ptr as void *); the baseline argument is 0. A pointer parameter gets a driver object of its
@@ -245,7 +245,7 @@ def _fill_ctype(mod, f, p: str, seen: set) -> set:
 
 def build_spec(o1_text: str, entry: str, root: Path) -> Tuple[DriverSpec, Path]:
     """The work tree under root and the DriverSpec of the entry (every argument classical). Returns
-    (spec, the example directory holding <base>.O1.ll)."""
+    (spec, the example directory holding user.O1.ll)."""
     from cqcheck import drivers as D
     if not re.fullmatch(r"[A-Za-z_]\w*", entry):
         unimplemented(f"the entry name {entry!r} is not a C identifier")
@@ -253,7 +253,9 @@ def build_spec(o1_text: str, entry: str, root: Path) -> Tuple[DriverSpec, Path]:
     example = "00_" + base
     exdir = root / "examples" / example
     exdir.mkdir(parents=True)
-    o1 = exdir / f"{base}.O1.ll"
+    # one name for every entry: the C oracle's instrumented program (oracle.program, cached under the module's stem and
+    # content) is then built once for all entries of one module
+    o1 = exdir / "user.O1.ll"
     o1.write_text(o1_text)
     proto, pct = entry_prototype(o1_text, entry)
     if entry == MAIN_RENAMED and pct:

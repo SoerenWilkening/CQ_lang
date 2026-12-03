@@ -2127,7 +2127,19 @@ _LD: List[List[str]] = []
 
 def _ld_command(objs: Sequence[str], out: str) -> List[str]:
     """The link job clang runs for `clang -target x86_64-apple-macosx <objs> -lm -o <out>` (taken from
-    `clang -###` once per process), run without the clang driver's start (~0.3 s per call)."""
+    `clang -###` once per clang binary, kept in the tool cache), run without the clang driver's start (~0.3 s per call)."""
+    if not _LD:
+        from cqcheck import run as _run
+        clang = LLVM_BIN / "clang"
+        st = clang.stat()
+        import platform   # the job names the SDK and the OS version it links for
+        h = hashlib.sha256(f"{clang.resolve()}\0{st.st_size}\0{st.st_mtime_ns}\0{platform.platform()}\0"
+                           f"{platform.mac_ver()[0]}".encode()).hexdigest()[:20]
+        kept = _run.tool_root() / "probe-ld" / f"{h}.json"
+        try:
+            _LD.append(json.loads(kept.read_text()))
+        except (OSError, ValueError):
+            pass
     if not _LD:
         with tempfile.TemporaryDirectory(prefix="cqd-ld-") as d:
             o = Path(d) / "cqd_in.o"
@@ -2139,6 +2151,10 @@ def _ld_command(objs: Sequence[str], out: str) -> List[str]:
             if r.returncode != 0 or str(o) not in cmd or "cqd_out" not in cmd:
                 D.unimplemented(f"probe link: cannot read the link job of clang -###:\n{r.stderr[-3000:]}")
             _LD.append(cmd)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            tmp = kept.with_name(f"{kept.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(cmd))
+            os.replace(tmp, kept)
     cmd = []
     for x in _LD[0]:
         if x.endswith("cqd_in.o"):
@@ -2283,13 +2299,30 @@ class ProbeBuild:
             D.unimplemented(f"{self.spec.example}: probe build failed ({src}):\n{r.stderr[-3000:]}")
         return obj
 
+    def _compile_cached(self, src: str) -> str:
+        """_compile, its object kept in the sample cache by content: the probe module is often the same for the entries
+        of one program (cqcheck user), whose drivers differ."""
+        text = (self.work / src).read_bytes()
+        h = hashlib.sha256(b"\0".join([_PROBE_VERSION.encode(), str(LLVM_BIN).encode(), " ".join(_CC).encode(), text]))
+        final = _cache_dir() / "probe" / f"{h.hexdigest()[:24]}.o"
+        if final.exists():
+            from cqcheck import cachegc
+            cachegc.used(final)
+            return str(final)
+        obj = self._compile(src)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        tmp = final.with_name(f"{final.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        shutil.copy2(obj, tmp)
+        os.replace(tmp, final)
+        return obj
+
     def _link(self):
         w = self.work
         # the two compiles are independent: run side by side (cq-8m6v); a failure is reported as the
         # first in this order would be
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=2) as ex:
-            fp = ex.submit(self._compile, "probe.ll")
+            fp = ex.submit(self._compile_cached, "probe.ll")
             fd = ex.submit(self._compile, "driver.c", "-include", "stdbool.h")
         objs = [fp.result(), fd.result(), str(_rt_object())]
         if self.fx:
