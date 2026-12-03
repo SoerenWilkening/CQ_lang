@@ -85,7 +85,7 @@ def ok(test, msg=""):
 
 def user(o1, low, entry, samples=None, light=False):
     r = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(o1), "--lowered", str(low),
-                        "--entry", entry] + (["--samples", str(samples)] if samples else []) + (["--light"] if light else []),
+                        "--entry", entry] + (["--samples", str(samples)] if samples else []) + (["--light"] if light else cqtest.light()),
                        cwd=ROOT / "checker", capture_output=True, text=True)
     return r.returncode, (r.stdout + r.stderr).strip()
 

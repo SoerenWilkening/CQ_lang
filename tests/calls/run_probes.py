@@ -597,14 +597,10 @@ CASES = [
 
 
 def sampling(probe: str, entry: str) -> list:
-    """The case's --samples, else ctest's light mode unless the entry keeps full sampling."""
+    """The case's --samples, else ctest's light mode."""
     if probe in SAMPLES:
         return ["--samples", str(SAMPLES[probe])]
-    return cqtest.light(full=(probe, entry) in FULL_SAMPLING)
-
-
-# Entries whose mutant ("wrong:"/"reject:") light sampling does not reject: their §6 runs keep full sampling under ctest
-FULL_SAMPLING = set()
+    return cqtest.light()
 
 
 def check_case(a, case, out: Path) -> int:

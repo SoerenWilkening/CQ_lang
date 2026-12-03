@@ -6,18 +6,24 @@ A runner lists its units (an entry and the checks made on it), each a key and a 
   --rest        run what is not a unit (the per-file checks), nothing else
   (neither)     every unit in order, then the rest: the suite as one test, as before
 
-Sampling under ctest: CMake sets CQ_TEST_LIGHT=1 on these tests, and a §6 run the suite makes at full sampling then
-passes `cqcheck user --light` (`light()`); CQ_TEST_FULL=1 in ctest's environment gives full sampling back.
+Sampling under ctest (owner: the correctness check is a smoke test, always light): CMake sets CQ_TEST_LIGHT=1 on these
+tests; every §6 run the suite makes then passes `cqcheck user --light` (`light()`: no trip-count or totalization
+search) and runs with CQ_QUICK=1 (sampling.quick_mode: 128 random quantum and 16 random classical samples per call
+instead of 2048 and 64; edges, specials and the exhaustive set as before), set below for this process and its
+children. CQ_TEST_FULL=1 in ctest's environment is an explicit opt-in to full sampling; no default path sets it.
 """
 import os
 import re
 from pathlib import Path
 
+LIGHT = os.environ.get("CQ_TEST_LIGHT") == "1" and os.environ.get("CQ_TEST_FULL") != "1"
+if LIGHT:
+    os.environ.setdefault("CQ_QUICK", "1")
 
-def light(full: bool = False) -> list:
-    """['--light'] under ctest's light default, else []. `full`: this check keeps full sampling."""
-    on = os.environ.get("CQ_TEST_LIGHT") == "1" and os.environ.get("CQ_TEST_FULL") != "1"
-    return ["--light"] if on and not full else []
+
+def light() -> list:
+    """['--light'] under ctest's light default, else []."""
+    return ["--light"] if LIGHT else []
 
 
 def add_args(ap) -> None:
