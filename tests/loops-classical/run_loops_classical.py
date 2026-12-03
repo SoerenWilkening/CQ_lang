@@ -232,7 +232,10 @@ R6INPLACE_PROBE = PROBES / "r6_inplace.O1.ll"
 R6INPLACE = {"ip_one": [r"@cqrt_add_i8\("], "ip_chain": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\("],
              "ip_inv": [r"@cqrt_sub_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\("],
              # cq-810fs: rem -= W[i]; …; rem += q ? 0 : W[i], folded by clang into a select of the update: two gates
-             "ip_bare": [r"@cqrt_addc_i8\(", r"@cqrt_add_i8\("]}
+             "ip_bare": [r"@cqrt_addc_i8\(", r"@cqrt_add_i8\("],
+             # cq-ou3wl: ip_bare's loop in a region with u read after the select: the same two gates, u's reader a copy
+             # (copy_i8 before the second gate, cleaned by rule 6 from the image: t = sub(rem, d), copy(t, c))
+             "sou_after": [r"@cqrt_addc_i8\(", r"@cqrt_add_i8\(", r"@cqrt_invert_begin\(", r"@cqrt_copy_i8\("]}
 # cq-1arj3 (CR rules 3, 6, 14): a register carried at a wider type (zext on entry, trunc or mask around its updates) is
 # updated in place at its own width: the core gate at i16, no add/sub/zext/trunc template of it.
 NARROW_PROBE = PROBES / "narrow_carried.O1.ll"
@@ -278,7 +281,7 @@ def check_probe(a, probe: Path, entries, out: Path) -> int:
                 why.append("a template of the register: not updated in place at its own width")
         if probe == R6INPLACE_PROBE:
             why += [f"no {g}" for g in R6INPLACE[e] if not re.search(g, b)]
-            if re.search(r"@cq_template_(add|sub)_i8\(", b):
+            if len(re.findall(r"@cq_template_(?:add|sub)_i8\(", b)) > (e == "sou_after"):   # sou_after: its copy's clean-up
                 why.append("an add/sub template of the register: the update is not the in-place gate (rule 6)")
         if probe == EXIT_ARM_PROBE and e in LOOP_IN:
             fn, kloop = LOOP_IN[e]

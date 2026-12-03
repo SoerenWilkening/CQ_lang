@@ -1,7 +1,8 @@
 /* cq-94wsz (CR rule 17 Registers, rule 5): knapsack iterations with one item per loop; -O1 removes both loops and moves the
  * last `rem += x ? 0 : w` after cq_invert_end. The region's store of x[1] is a phi of the cell's controlled rotation and
  * its old value, the pass's in-place form: the C oracle took it for a flush point and ran the region's rem updates
- * forward (rem off by 32). roi_one: one region; roi_two: the two loops in two regions.
+ * forward (rem off by 32). roi_one: one region; roi_two: the two loops in two regions, where the region's store names the
+ * cell by a gep -O1 made again after the begin's fence (the oracle compared pointers, not cells).
  * Regenerate region_one_item.O1.ll from the repository root: /usr/local/opt/llvm@19/bin/clang -O1 -S -emit-llvm
  *   -target x86_64-apple-macosx16.0.0 -I spec -include CQ.h tests/eff-invert/probes/region_one_item.c
  *   -o tests/eff-invert/probes/region_one_item.O1.ll */

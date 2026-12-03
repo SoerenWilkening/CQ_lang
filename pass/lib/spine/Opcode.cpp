@@ -2485,6 +2485,7 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
     if (oldAfterEnd != (pass == 1))
       continue;
     bool copy = false, last = true;
+    SmallPtrSet<const Value *, 4> readOld;   // the aliases read after the gate: they read the copy
     for (const Value *V : aliases)
       for (const User *u : V->users()) {
         auto *U = dyn_cast<Instruction>(u);
@@ -2492,10 +2493,12 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
           continue;
         if (auto *P = dyn_cast<PHINode>(U); P && all_of(P->incoming_values(), chainValue))
           continue;   // the register merged with itself (an update in a quantum arm)
-        if (laterUpdate(sh, ctx.unc(), U, V, h))
+        if (laterUpdate(sh, ctx.unc(), U, V, h)) {
           last = false;   // of several updates of one old value, the last on each path is the gate
-        else
+        } else {
           copy = true;
+          readOld.insert(V);
+        }
       }
     if (!last)
       return false;
@@ -2605,6 +2608,10 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
       CallInst *cc = ctx.emitCore(cp, {h, c});
       ctx.unc().recordCore(cc, cp, {Operand{h, true}, Operand{c, true}}, cid);
       for (const Value *V : aliases) {
+        // cq-ou3wl: an alias nothing reads after the gate keeps the register (a loop's entry value: the exit's merge of the
+        // register with itself must not read a trip's copy)
+        if (!readOld.count(V) && none_of(remake, [&](const Instruction *X) { return is_contained(X->operands(), V); }))
+          continue;
         ctx.rebind(V, {Operand{c, true}});
         sh.regions.back().rebound.push_back({V, h});
       }

@@ -1296,8 +1296,12 @@ bool selectOfUpdate(Function &F, LoopInfo &LI, const DominatorTree *DT = nullptr
       Value *y = s->getOperand(3 - arm);
       // Owner 2026-11-27: `sub y, o` (y operand 0) is an in-place update as add and xor are.
       bool sub = u && u->getOpcode() == Instruction::Sub;
+      // cq-ou3wl: also with a reader of u later in s's block (`rem = q ? u : rem; if (u & 1) …`): it reads the old value
+      // after the gate of s, a copy inside a cq_invert region (rule 17 Registers), the template's rail elsewhere.
       bool read = u && !u->hasOneUse() && inLoop && all_of(u->users(), [&](User *x) {
-        return x == s || DT->dominates(cast<Instruction>(x), s);
+        auto *X = cast<Instruction>(x);
+        return X == s || DT->dominates(X, s) ||
+               (!isa<PHINode>(X) && X->getParent() == s->getParent() && s->comesBefore(X));
       });
       if (!u || (!u->hasOneUse() && !read) ||
           (u->getOpcode() != Instruction::Add && u->getOpcode() != Instruction::Xor && !sub) ||
