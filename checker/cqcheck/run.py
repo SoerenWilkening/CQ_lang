@@ -2268,7 +2268,7 @@ _RP_CQRT_OK = re.compile(r"^cqrt_(?:alloc_\w+|free|push|pop|(?:not|and|or|xor)_i
 _RP_LLVM_OK = re.compile(r"^llvm\.(?:smax|smin|umax|umin|abs|ctlz|cttz|ctpop|bswap|bitreverse|fshl|fshr|"
                          r"[su](?:add|sub|mul)\.with\.overflow|[su](?:add|sub)\.sat|[su]shl\.sat|assume|expect|"
                          r"lifetime\.(?:start|end))(?:\.|$)")
-_RP_HELPER_OK = re.compile(r"^(?:__cqe_rp_g(?:load|store)_i(?:32|64)$|__cqe_tot\.|__cqe_fpto(?:64|80)$|__cqe_fpdfl_(?:enter|leave)$|cqe__set_store_kept$|cqe__set_kept_ak$|__cq_mem$)")
+_RP_HELPER_OK = re.compile(r"^(?:__cqe_rp_g(?:load|store)_i(?:32|64)$|__cqe_tot\.|__cqe_fpto(?:64|80)$|__cqe_fpdfl_(?:enter|leave)$|cqe__set_store_kept$|cqe__set_kept_ak$|__cq_mem$|__cq_data$)")   # __cq_data: an announcement, no effect in the evaluator
 _RP_BAD = re.compile(r"(?m)^\s+(?:%[-\w.$\"]+ = )?(?:load|store|alloca|atomicrmw|cmpxchg|va_arg|fence|invoke|callbr|"
                      r"landingpad|resume|indirectbr)\b|\basm\b")
 _RP_GNAME = r"(?:__cq_act_[-\w.$]+|__cq_k)"
