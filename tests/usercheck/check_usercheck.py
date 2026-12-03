@@ -58,6 +58,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 CQCC = ROOT / "driver" / "cqcc"
@@ -539,6 +542,93 @@ def musl_stdout(tmp):
     expect("mutant muslstdout format", 1, user(o1, p, "f", light=True))
 
 
+def mutants01(spec, tmp):
+    d = spec / "examples" / "01_add_classical_const"
+    o1 = d / "add_classical_const.O1.ll"
+    for name, text in mutants((d / "add_classical_const.lowered.ll").read_text()).items():
+        p = tmp / f"mutant_{name}.ll"
+        p.write_text(text)
+        expect(f"mutant {name}", 1, user(o1, p, "add_classical"))
+    # cq-jqjf: at --samples 1 the one sample compared has a cq_theta substitution (sample 0 has none, and
+    # there the measured rail and its classical input agree)
+    expect("mutant measure_classical_input (--samples 1)", 1,
+           user(o1, tmp / "mutant_measure_classical_input.ll", "add_classical", 1))
+    # cq-7is3f: the subset also compares a substituted sample with a nonzero angle (the baseline group, whose angle
+    # is 0, alone fills these n: there -0 and 0 agree)
+    for n in (1, 5, 20):
+        expect(f"mutant negated_angle (--samples {n})", 1,
+               user(o1, tmp / "mutant_negated_angle.ll", "add_classical", n))
+
+
+def mutants60_run(spec, tmp):
+    d60 = spec / "examples" / "60_qft"
+    for name, text in mutants60((d60 / "qft.lowered.ll").read_text()).items():
+        p = tmp / f"mutant60_{name}.ll"
+        p.write_text(text)
+        expect(f"mutant 60 {name}", 1, user(d60 / "qft.O1.ll", p, "qft"))
+
+
+def mutant133_run(spec, tmp):
+    d133 = spec / "examples" / "133_state_prep_overwrite"
+    p = tmp / "mutant133_unprep_nan.ll"
+    p.write_text(mutant133((d133 / "state_prep_overwrite.lowered.ll").read_text()))
+    expect("mutant 133 unprep_nan", 1, user(d133 / "state_prep_overwrite.O1.ll", p, "prep_const_incoming"))
+
+
+def ia96_run():
+    # cq-ia96 (review of cq-q15r): z's NaN prep, earlier in C and on another register, backs no
+    # Ry(NaN) on r, so the Ry(-t) before it is no un-prep
+    ia = SRC / "ia96"
+    expect("program ia96 p (f)", 0, user(ia / "p.O1.ll", ia / "p.lowered.ll", "f"))
+    for m in ("m4", "m5"):
+        expect(f"mutant ia96 {m}", 1, user(ia / "p.O1.ll", ia / f"{m}.lowered.ll", "f"))
+
+
+def yzuc_run():
+    # cq-yzuc (review of cq-ia96): an in-place second cq_theta of a is no overwrite, so Ry(-.5)
+    # before it is no un-prep, whether its angle is NaN (b) or finite (b2)
+    yz = SRC / "yzuc"
+    expect("program yzuc b_good (f)", 0, user(yz / "b.O1.ll", yz / "b_good.lowered.ll", "f"))
+    expect("mutant yzuc b_mut", 1, user(yz / "b.O1.ll", yz / "b_mut.lowered.ll", "f"))
+    expect("mutant yzuc b2_mut", 1, user(yz / "b2.O1.ll", yz / "b2_mut.lowered.ll", "f"))
+
+
+def leak_run():
+    # cq-tt2j: CR §6 item 1's leak rule with no reference: a garbage rail live at exit fails. m1_leak is
+    # m1_good (fatptr review) minus one icmp _unc and its free (an i1 garbage rail; the reviewer's
+    # repro); c8_leak and c7_leak (cq-nyto's witnesses, an older pass) leave x + 3 live, its handle
+    # only in a dead frame's cell. cq-cuu82: m1_leak's rail is the condition a rule-6 inverse reads, garbage
+    # its producer's _unc can still clean, no rule-6 image. m1_flat_good is the pass's flat-memory lowering of
+    # m1; m1_flat_leak drops the _unc and free of x > k (i1), m1_flat_r6_leak those of t * 3, an operand of
+    # the inverse of rule 6's clean of s
+    lk = SRC / "leak"
+    for n in ("m1_good", "m1_flat_good"):
+        expect(f"program leak {n} (m1)", 0, user(lk / "m1.O1.ll", lk / f"{n}.lowered.ll", "m1", 20))
+    for n, e in (("m1_leak", "m1"), ("m1_flat_leak", "m1"), ("m1_flat_r6_leak", "m1"), ("c8_leak", "c8"),
+                 ("c7_leak", "c7")):
+        got = user(lk / f"{e}.O1.ll", lk / f"{n}.lowered.ll", e, 20)
+        expect(f"mutant leak {n}", 1, got)
+        if got[0] == 1 and "a leak; cq-tt2j" not in got[1]:
+            fail(f"mutant leak {n}", "rejected, but not by the leak rule")
+
+
+def errors_run(spec, tmp):
+    d = spec / "examples" / "01_add_classical_const"
+    o1 = d / "add_classical_const.O1.ll"
+    expect("error: no such entry", 2, user(o1, d / "add_classical_const.lowered.ll", "nosuch"))
+    argv = tmp / "argv"
+    (argv / "x").mkdir(parents=True)
+    src = argv / "argv.c"
+    src.write_text("int main(int argc, char **argv) { int x = argc; cq_theta(&x, 0.5); "
+                   "return cq_measure(x + 1); }\n")
+    r = subprocess.run([sys.executable, str(CQCC), "-S", str(src), "--save-temps", str(argv / "x"),
+                        "-o", str(argv / "argv.ll")], capture_output=True, text=True)
+    if r.returncode != 0:
+        fail("error: main(argc, argv)", f"cqcc exited {r.returncode}: {r.stderr.strip()}")
+    else:
+        expect("error: main(argc, argv)", 2, user(argv / "x" / "linked.ll", argv / "x" / "lowered.ll", "main"))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rv3", nargs="*", help="only the src/rv3 group, or these of it")
@@ -548,6 +638,7 @@ def main():
     ap.add_argument("--fenvq2", action="store_true", help="only the src/fenvq2 tests (rulings Q2, rule 23's objects)")
     ap.add_argument("--spec", type=Path, default=ROOT / "spec")
     ap.add_argument("--examples", nargs="*", default=DEFAULT_EXAMPLES)
+    cqtest.add_args(ap)
     a = ap.parse_args()
     spec = a.spec.resolve()
     if a.musl_stdout:
@@ -577,101 +668,46 @@ def main():
                 rv3_undefined(Path(t))
         print(f"{len(failures)} failures" if failures else "all rv3 tests passed")
         return 1 if failures else 0
-    unit(spec)
-    with tempfile.TemporaryDirectory(prefix="cqu-test-") as t:
-        tmp = Path(t)
-        rv3(tmp)
-        rv3_undefined(tmp)
-        musl_stdout(tmp)
-        dbtpi(tmp)
-        fenvq2(tmp)
-        hostq2(tmp)
-        for name, entry in PROGRAMS:
-            d = tmp / name
-            r = subprocess.run([sys.executable, str(CQCC), "-S", str(SRC / f"{name}.c"), "--save-temps", str(d),
-                                "-o", str(tmp / f"{name}.ll")], capture_output=True, text=True)
-            if r.returncode != 0:
-                fail(f"program {name}", f"cqcc exited {r.returncode}: {r.stderr.strip()}")
-                continue
-            expect(f"program {name} ({entry})", 0, user(d / "linked.ll", d / "lowered.ll", entry))
+    def tmp_unit(fn):
+        def go():
+            with tempfile.TemporaryDirectory(prefix="cqu-test-") as t:
+                fn(Path(t))
+        return go
 
-        for item in a.examples:
-            ex, _, samples = item.partition(":")
-            d = spec / "examples" / ex
-            base = ex.split("_", 1)[1]
-            for entry in drivers_entries(spec, ex):
-                expect(f"corpus {ex} {entry}" + (f" (--samples {samples})" if samples else ""), 0,
-                       user(d / f"{base}.O1.ll", d / f"{base}.lowered.ll", entry, samples or None))
-
-        d = spec / "examples" / "01_add_classical_const"
-        o1 = d / "add_classical_const.O1.ll"
-        for name, text in mutants((d / "add_classical_const.lowered.ll").read_text()).items():
-            p = tmp / f"mutant_{name}.ll"
-            p.write_text(text)
-            expect(f"mutant {name}", 1, user(o1, p, "add_classical"))
-        # cq-jqjf: at --samples 1 the one sample compared has a cq_theta substitution (sample 0 has none, and
-        # there the measured rail and its classical input agree)
-        expect("mutant measure_classical_input (--samples 1)", 1,
-               user(o1, tmp / "mutant_measure_classical_input.ll", "add_classical", 1))
-        # cq-7is3f: the subset also compares a substituted sample with a nonzero angle (the baseline group, whose angle
-        # is 0, alone fills these n: there -0 and 0 agree)
-        for n in (1, 5, 20):
-            expect(f"mutant negated_angle (--samples {n})", 1,
-                   user(o1, tmp / "mutant_negated_angle.ll", "add_classical", n))
-
-        d60 = spec / "examples" / "60_qft"
-        for name, text in mutants60((d60 / "qft.lowered.ll").read_text()).items():
-            p = tmp / f"mutant60_{name}.ll"
-            p.write_text(text)
-            expect(f"mutant 60 {name}", 1, user(d60 / "qft.O1.ll", p, "qft"))
-
-        d133 = spec / "examples" / "133_state_prep_overwrite"
-        p = tmp / "mutant133_unprep_nan.ll"
-        p.write_text(mutant133((d133 / "state_prep_overwrite.lowered.ll").read_text()))
-        expect("mutant 133 unprep_nan", 1, user(d133 / "state_prep_overwrite.O1.ll", p, "prep_const_incoming"))
-
-        # cq-ia96 (review of cq-q15r): z's NaN prep, earlier in C and on another register, backs no
-        # Ry(NaN) on r, so the Ry(-t) before it is no un-prep
-        ia = SRC / "ia96"
-        expect("program ia96 p (f)", 0, user(ia / "p.O1.ll", ia / "p.lowered.ll", "f"))
-        for m in ("m4", "m5"):
-            expect(f"mutant ia96 {m}", 1, user(ia / "p.O1.ll", ia / f"{m}.lowered.ll", "f"))
-        # cq-yzuc (review of cq-ia96): an in-place second cq_theta of a is no overwrite, so Ry(-.5)
-        # before it is no un-prep, whether its angle is NaN (b) or finite (b2)
-        yz = SRC / "yzuc"
-        expect("program yzuc b_good (f)", 0, user(yz / "b.O1.ll", yz / "b_good.lowered.ll", "f"))
-        expect("mutant yzuc b_mut", 1, user(yz / "b.O1.ll", yz / "b_mut.lowered.ll", "f"))
-        expect("mutant yzuc b2_mut", 1, user(yz / "b2.O1.ll", yz / "b2_mut.lowered.ll", "f"))
-        # cq-tt2j: CR §6 item 1's leak rule with no reference: a garbage rail live at exit fails. m1_leak is
-        # m1_good (fatptr review) minus one icmp _unc and its free (an i1 garbage rail; the reviewer's
-        # repro); c8_leak and c7_leak (cq-nyto's witnesses, an older pass) leave x + 3 live, its handle
-        # only in a dead frame's cell. cq-cuu82: m1_leak's rail is the condition a rule-6 inverse reads, garbage
-        # its producer's _unc can still clean, no rule-6 image. m1_flat_good is the pass's flat-memory lowering of
-        # m1; m1_flat_leak drops the _unc and free of x > k (i1), m1_flat_r6_leak those of t * 3, an operand of
-        # the inverse of rule 6's clean of s
-        lk = SRC / "leak"
-        for n in ("m1_good", "m1_flat_good"):
-            expect(f"program leak {n} (m1)", 0, user(lk / "m1.O1.ll", lk / f"{n}.lowered.ll", "m1", 20))
-        for n, e in (("m1_leak", "m1"), ("m1_flat_leak", "m1"), ("m1_flat_r6_leak", "m1"), ("c8_leak", "c8"),
-                     ("c7_leak", "c7")):
-            got = user(lk / f"{e}.O1.ll", lk / f"{n}.lowered.ll", e, 20)
-            expect(f"mutant leak {n}", 1, got)
-            if got[0] == 1 and "a leak; cq-tt2j" not in got[1]:
-                fail(f"mutant leak {n}", "rejected, but not by the leak rule")
-
-        expect("error: no such entry", 2, user(o1, d / "add_classical_const.lowered.ll", "nosuch"))
-        argv = tmp / "argv"
-        (argv / "x").mkdir(parents=True)
-        src = argv / "argv.c"
-        src.write_text("int main(int argc, char **argv) { int x = argc; cq_theta(&x, 0.5); "
-                       "return cq_measure(x + 1); }\n")
-        r = subprocess.run([sys.executable, str(CQCC), "-S", str(src), "--save-temps", str(argv / "x"),
-                            "-o", str(argv / "argv.ll")], capture_output=True, text=True)
+    def program(name, entry, tmp):
+        d = tmp / name
+        r = subprocess.run([sys.executable, str(CQCC), "-S", str(SRC / f"{name}.c"), "--save-temps", str(d),
+                            "-o", str(tmp / f"{name}.ll")], capture_output=True, text=True)
         if r.returncode != 0:
-            fail("error: main(argc, argv)", f"cqcc exited {r.returncode}: {r.stderr.strip()}")
-        else:
-            expect("error: main(argc, argv)", 2, user(argv / "x" / "linked.ll", argv / "x" / "lowered.ll", "main"))
+            fail(f"program {name}", f"cqcc exited {r.returncode}: {r.stderr.strip()}")
+            return
+        expect(f"program {name} ({entry})", 0, user(d / "linked.ll", d / "lowered.ll", entry))
 
+    def corpus(item):
+        ex, _, samples = item.partition(":")
+        d = spec / "examples" / ex
+        base = ex.split("_", 1)[1]
+        for entry in drivers_entries(spec, ex):
+            expect(f"corpus {ex} {entry}" + (f" (--samples {samples})" if samples else ""), 0,
+                   user(d / f"{base}.O1.ll", d / f"{base}.lowered.ll", entry, samples or None))
+
+    units = [("unit", lambda: unit(spec))]
+    units += [(f"rv3:{n}", tmp_unit(lambda tmp, n=n: rv3(tmp, [n]))) for n in RV3]
+    units += [("rv3:vaub", tmp_unit(rv3_undefined)), ("muslstdout", tmp_unit(musl_stdout)), ("dbtpi", tmp_unit(dbtpi)),
+              ("fenvq2", tmp_unit(fenvq2)), ("hostq2", tmp_unit(hostq2))]
+    units += [(f"program:{name}", tmp_unit(lambda tmp, name=name, entry=entry: program(name, entry, tmp)))
+              for name, entry in PROGRAMS]
+    units += [(f"corpus:{item.partition(':')[0]}", lambda item=item: corpus(item)) for item in a.examples]
+    units += [("mutants:01", tmp_unit(lambda tmp: mutants01(spec, tmp))), ("mutants:60", tmp_unit(lambda tmp: mutants60_run(spec, tmp))),
+              ("mutants:133", tmp_unit(lambda tmp: mutant133_run(spec, tmp))), ("ia96", ia96_run), ("yzuc", yzuc_run),
+              ("leak", leak_run), ("errors", tmp_unit(lambda tmp: errors_run(spec, tmp)))]
+    before = len(failures)
+    cqtest.run(a, units)
+    if a.list:
+        return 0
+    if a.unit and len(failures) == before:
+        print("ok")
+        return 0
     print(f"{len(failures)} failures" if failures else "all usercheck tests passed")
     return 1 if failures else 0
 

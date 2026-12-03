@@ -13,6 +13,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBES = Path(__file__).parent / "probes"
 
@@ -88,44 +91,60 @@ SIZE_BOUNDS = {
 }
 
 
+def check_case(a, case, out: Path) -> int:
+    probe, entry, flags, expect, match = case
+    src = PROBES / (probe + ".O1.ll")
+    lowered = out / (probe + "." + entry + ".lowered.ll")
+    r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", *flags, "-S", str(src),
+                        "-o", str(lowered)], capture_output=True, text=True)
+    why = []
+    if r.returncode != 0:
+        why.append("cq-lower: " + r.stderr.strip()[:400])
+    else:
+        v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
+                            str(lowered)], capture_output=True, text=True)
+        if v.returncode != 0:
+            why.append("cq-verify: " + v.stderr.strip()[:400])
+        text = lowered.read_text()
+        for m in match:
+            if not re.search(m, text):
+                why.append("no match for " + m)
+        for m, most in SIZE_BOUNDS.get(probe, []):
+            if (n := len(re.findall(m, text))) > most:
+                why.append(f"{n} matches of {m}, at most {most}")
+        c = subprocess.CompletedProcess([], 0, "PASS", "") if expect == "lower" else subprocess.run(
+            [sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
+             "--entry", entry], capture_output=True, text=True, cwd=ROOT / "checker")
+        if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+            why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
+    print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)))
+    return bool(why)
+
+
+def unit_keys():
+    """(key, case) per case: probe:entry, and #n after the first of a repeated pair."""
+    seen, out = {}, []
+    for c in CASES:
+        k = c[0] + ":" + c[1]
+        seen[k] = seen.get(k, 0) + 1
+        out.append((k if seen[k] == 1 else f"{k}#{seen[k]}", c))
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
     ap.add_argument("--case", action="append", help="run only these probes")
+    cqtest.add_args(ap)
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "uncompute" / "out"
     out.mkdir(parents=True, exist_ok=True)
-    failures = 0
-    for probe, entry, flags, expect, match in CASES:
-        if a.case and probe not in a.case:
-            continue
-        src = PROBES / (probe + ".O1.ll")
-        lowered = out / (probe + "." + entry + ".lowered.ll")
-        r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", *flags, "-S", str(src),
-                            "-o", str(lowered)], capture_output=True, text=True)
-        why = []
-        if r.returncode != 0:
-            why.append("cq-lower: " + r.stderr.strip()[:400])
-        else:
-            v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
-                                str(lowered)], capture_output=True, text=True)
-            if v.returncode != 0:
-                why.append("cq-verify: " + v.stderr.strip()[:400])
-            text = lowered.read_text()
-            for m in match:
-                if not re.search(m, text):
-                    why.append("no match for " + m)
-            for m, most in SIZE_BOUNDS.get(probe, []):
-                if (n := len(re.findall(m, text))) > most:
-                    why.append(f"{n} matches of {m}, at most {most}")
-            c = subprocess.CompletedProcess([], 0, "PASS", "") if expect == "lower" else subprocess.run(
-                [sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-                 "--entry", entry], capture_output=True, text=True, cwd=ROOT / "checker")
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
-        print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)))
-        failures += bool(why)
+    units = [(k, lambda c=c, k=k: check_case(a, c, cqtest.unit_out(a, out, k)))
+             for k, c in unit_keys() if not a.case or c[0] in a.case]
+    failures = cqtest.run(a, units)
+    if a.list:
+        return 0
     print("FAILED" if failures else "ok")
     return 1 if failures else 0
 

@@ -32,6 +32,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBES = Path(__file__).parent / "probes"
 CHECKED = {"invert.O1.ll": ["p_flat", "p_arms", "p_nest", "p_around", "p_two"],
@@ -147,39 +150,78 @@ def lower(a, src: Path, dest: Path):
                            str(dest)], capture_output=True, text=True)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
-    ap.add_argument("--entry", action="append", help="check only these entries")
-    a = ap.parse_args()
-    out = ROOT / "build" / "tests" / "eff-invert" / "out"
-    out.mkdir(parents=True, exist_ok=True)
-    failures = 0
+def lowered(a, name: str, d: Path, memo={}):
+    """The lowering of probe `name` into `d` (cq-lower and plain cq-verify), memoized: (text, None) or (None, failure)."""
+    if (name, d) not in memo:
+        dest = d / name.replace(".O1.ll", ".lowered.ll")
+        r = lower(a, PROBES / name, dest)
+        if r.returncode != 0:
+            memo[name, d] = None, f"FAIL cq-lower {name}: " + r.stderr.strip()
+        else:
+            v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
+                                str(dest)], capture_output=True, text=True)
+            memo[name, d] = (None, f"FAIL cq-verify {name}: " + v.stderr.strip()) if v.returncode != 0 else \
+                (dest.read_text(), None)
+    return memo[name, d]
 
+
+def check_entry(a, name: str, e: str, d: Path) -> int:
+    text, err = lowered(a, name, d)
+    if err:
+        print(err)
+        return 1
+    probe = PROBES / name
+    b = body(text, e)
+    why = []
+    if not b:
+        why.append("no lowered body")
+    if SURFACE.search(b):
+        why.append("a CQ.h surface call or an asm fence is left")
+    if sorted(MARKER.findall(b)) != sorted(MARKER.findall(body(probe.read_text(), e))):
+        why.append("the cqrt_invert_begin/_end calls are not the entry's markers")
+    c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
+                        str(d / name.replace(".O1.ll", ".lowered.ll")), "--entry", e], capture_output=True, text=True,
+                       cwd=ROOT / "checker")
+    if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+        why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
+    print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
+    return bool(why)
+
+
+def check_mutant(a, name: str, e: str, fn: str, line, d: Path) -> int:
+    text, err = lowered(a, name, d)
+    if err:
+        print(err)
+        return 1
+    f, entry = body(text, fn), body(text, e)
+    mut_f = line.sub("", f.replace(f"@{fn}(", f"@{fn}_mut(", 1), count=1)
+    mut_e = entry.replace(f"call fastcc void @{fn}(", f"call fastcc void @{fn}_mut(", 1)
+    why = [] if mut_f != f.replace(f"@{fn}(", f"@{fn}_mut(", 1) and mut_e != entry else ["the mutation did not apply"]
+    mutant = d / f"mutant_{e}.lowered.ll"
+    mutant.write_text(text.replace(entry, mut_e) + "\n" + mut_f + "\n")
+    c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(PROBES / name), "--lowered", str(mutant),
+                        "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
+    if "FAIL: the lowered program differs" not in c.stdout + c.stderr:
+        why.append("cqcheck user does not reject it: " + (c.stdout + c.stderr).strip()[-1000:])
+    print(f"{'ok' if not why else 'FAIL':4} mutant {e} (rejected)" + "".join("\n     " + x for x in why))
+    return bool(why)
+
+
+def check_files(a, out: Path) -> int:
+    """The checks that are not one entry's: ERRORS, each probe's lowering, and the whole-module shape checks."""
+    failures = 0
     for name, text in ERRORS.items():
         r = lower(a, PROBES / name, out / ("err_" + name))
         ok = r.returncode != 0 and text in r.stderr
         failures += not ok
         print(f"{'ok' if ok else 'FAIL':4} {name}" + ("" if ok else "\n     expected: " + text + "\n     got: " +
                                                         (r.stderr.strip() or "exit 0")))
-
-    for name, entries in CHECKED.items():
-        probe = PROBES / name
-        lowered = out / name.replace(".O1.ll", ".lowered.ll")
-        r = lower(a, probe, lowered)
-        if r.returncode != 0:
+    for name in CHECKED:
+        text, err = lowered(a, name, out)
+        if err:
             failures += 1
-            print(f"FAIL cq-lower {name}: " + r.stderr.strip())
+            print(err)
             continue
-        v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
-                            str(lowered)], capture_output=True, text=True)
-        if v.returncode != 0:
-            failures += 1
-            print(f"FAIL cq-verify {name}: " + v.stderr.strip())
-            continue
-        text = lowered.read_text()
-        src = probe.read_text()
         if re.search(r"@__cq_q_\w*_adj\b", text):
             failures += 1
             print(f"FAIL {name}: an _adj clone (retired, CR §1.4)")
@@ -217,40 +259,34 @@ def main() -> int:
             failures += bool(why)
             print(f"{'ok' if not why else 'FAIL':4} {e}: registers updated in place in the region's loop" +
                   "".join("\n     " + x for x in why))
+    return failures
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    ap.add_argument("--entry", action="append", help="check only these entries")
+    cqtest.add_args(ap)
+    a = ap.parse_args()
+    out = ROOT / "build" / "tests" / "eff-invert" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    units = []
+    for name, entries in CHECKED.items():
         for e in entries:
             if a.entry and e not in a.entry:
                 continue
-            b = body(text, e)
-            why = []
-            if not b:
-                why.append("no lowered body")
-            if SURFACE.search(b):
-                why.append("a CQ.h surface call or an asm fence is left")
-            if sorted(MARKER.findall(b)) != sorted(MARKER.findall(body(src, e))):
-                why.append("the cqrt_invert_begin/_end calls are not the entry's markers")
-            c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
-                                str(lowered), "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
-            failures += bool(why)
-            print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
-
+            k = name.replace(".O1.ll", "") + ":" + e
+            units.append((k, lambda name=name, e=e, k=k: check_entry(a, name, e, cqtest.unit_out(a, out, k))))
     for name, e, fn, line in MUTANTS:
         if a.entry and e not in a.entry:
             continue
-        text = (out / name.replace(".O1.ll", ".lowered.ll")).read_text()
-        f, entry = body(text, fn), body(text, e)
-        mut_f = line.sub("", f.replace(f"@{fn}(", f"@{fn}_mut(", 1), count=1)
-        mut_e = entry.replace(f"call fastcc void @{fn}(", f"call fastcc void @{fn}_mut(", 1)
-        why = [] if mut_f != f.replace(f"@{fn}(", f"@{fn}_mut(", 1) and mut_e != entry else ["the mutation did not apply"]
-        mutant = out / f"mutant_{e}.lowered.ll"
-        mutant.write_text(text.replace(entry, mut_e) + "\n" + mut_f + "\n")
-        c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(PROBES / name), "--lowered", str(mutant),
-                            "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
-        if "FAIL: the lowered program differs" not in c.stdout + c.stderr:
-            why.append("cqcheck user does not reject it: " + (c.stdout + c.stderr).strip()[-1000:])
-        failures += bool(why)
-        print(f"{'ok' if not why else 'FAIL':4} mutant {e} (rejected)" + "".join("\n     " + x for x in why))
+        k = "mutant:" + e
+        units.append((k, lambda name=name, e=e, fn=fn, line=line, k=k:
+                      check_mutant(a, name, e, fn, line, cqtest.unit_out(a, out, k))))
+    failures = cqtest.run(a, units, lambda: check_files(a, out))
+    if a.list:
+        return 0
     print("FAIL" if failures else "ok", f"({failures} failing)")
     return 1 if failures else 0
 

@@ -24,7 +24,6 @@ foreach(entry ${CQ_CALLS_FATAL})
 endforeach()
 
 # Review-fix probes through the real cq-lower plugin (cq-5xde, cq-09xh, cq-h8vd, ...): run_probes.py's CASES.
-add_test(NAME calls.probes
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
-          --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT}
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+cq_add_unit_tests(calls.probes ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/probes/*.ll
+  ARGS --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT})

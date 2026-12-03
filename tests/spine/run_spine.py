@@ -21,6 +21,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "checker"))
 from cqcheck import report  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
 
 OWNED = [
     "01_add_classical_const", "02_add_quantum_quantum", "10_int_ops", "11_int_divrem", "12_int_widths",
@@ -44,7 +46,37 @@ def check_pattern(text: str) -> "re.Pattern":
     return re.compile(rx)
 
 
-def probes(a) -> int:
+def usercheck_fns(p: Path) -> list:
+    return re.findall(r"^; USERCHECK (\w+)$", p.read_text(), re.M)
+
+
+def usercheck(p: Path, dest: Path, fn: str) -> list:
+    c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(p), "--lowered", str(dest),
+                        "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
+    if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+        return [f"{fn}: §6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1]]
+    return []
+
+
+def usercheck_unit(a, p: Path, fn: str, d: Path) -> int:
+    """One `; USERCHECK <fn>` of probe p: cq-lower into d, then the §6 run."""
+    dest = d / ("probe_" + p.name)
+    tm = re.search(r"^; TIMEOUT (\d+)$", p.read_text(), re.M)
+    reasons = []
+    try:
+        r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(p), "-o", str(dest)],
+                           capture_output=True, text=True, timeout=int(tm.group(1)) if tm else None)
+        if r.returncode != 0:
+            reasons.append("cq-lower: " + (r.stderr.strip().splitlines() or ["?"])[0])
+    except subprocess.TimeoutExpired:
+        reasons.append(f"cq-lower: past its TIMEOUT of {tm.group(1)} s")
+    if not reasons:
+        reasons += usercheck(p, dest, fn)
+    print(f"{'ok' if not reasons else 'FAIL':4} probe {p.name} {fn}" + "".join("\n     " + x for x in reasons))
+    return bool(reasons)
+
+
+def probes(a, with_user: bool = True) -> int:
     """Synthetic modules in probes/: cq-lower and plain cq-verify accept each; each `; CHECK <fn>: <text>` must occur in <fn>'s lowered body
     (`%{{name}}` matches any local), each `; CHECK-COUNT <fn>: <text> <n>` exactly n times, each `; USERCHECK <fn>`
     §6-equal to its C program."""
@@ -87,13 +119,11 @@ def probes(a) -> int:
                 elif not check_pattern(m.group(3)).search(body):
                     reasons.append(f"{m.group(2)}: missing '{m.group(3)}'")
             # `; USERCHECK <fn>` (cq-5ajv, as tests/mem-slots): <fn> must also be §6-equal to its own C
-            # program (the probe's -O1 IR with cq_theta as the identity: `python3 -m cqcheck user`).
-            for fn in re.findall(r"^; USERCHECK (\w+)$", p.read_text(), re.M):
-                c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(p), "--lowered", str(dest),
-                                    "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
-                if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                    reasons.append(f"{fn}: §6 against the C program: " +
-                                   ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
+            # program (the probe's -O1 IR with cq_theta as the identity: `python3 -m cqcheck user`). Under ctest each is a
+            # unit of its own (usercheck_unit); here only in the one-test mode.
+            if with_user:
+                for fn in usercheck_fns(p):
+                    reasons += usercheck(p, dest, fn)
         failures += bool(reasons)
         print(f"{'ok' if not reasons else 'FAIL':4} probe {p.name}" + "".join("\n     " + x for x in reasons))
     # probes/fatal/: each must stop cq-lower (non-zero exit, nothing written) with the text of its
@@ -120,15 +150,31 @@ def probes(a) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
-    ap.add_argument("--spec", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    ap.add_argument("--spec", required="--list" not in sys.argv)
+    cqtest.add_args(ap)
     ap.add_argument("--show-diff", action="store_true")
     ap.add_argument("--probe", action="append", help="run only these probes (file stem), no example")
     ap.add_argument("examples", nargs="*")
     a = ap.parse_args()
+    if a.list or a.unit or a.rest:
+        # under ctest: each `; USERCHECK` a unit; the rest (examples, probes' structural checks, fatal probes) one test
+        out = ROOT / "build" / "tests" / "spine" / "out"
+        units = []
+        for p in sorted((Path(__file__).parent / "probes").glob("*.ll")):
+            for fn in usercheck_fns(p):
+                k = p.stem.replace(".O1", "") + ":" + fn
+                units.append((k, lambda p=p, fn=fn, k=k: usercheck_unit(a, p, fn, cqtest.unit_out(a, out, k))))
+        if a.rest:
+            return examples(a, with_user=False)
+        return 1 if cqtest.run(a, units) else 0
+    return examples(a)
+
+
+def examples(a, with_user: bool = True) -> int:
     if a.probe:
-        return 1 if probes(a) else 0
+        return 1 if probes(a, with_user) else 0
     spec = Path(a.spec)
     out = ROOT / "build" / "tests" / "spine" / "out"
     out.mkdir(parents=True, exist_ok=True)
@@ -164,7 +210,7 @@ def main() -> int:
         failures += bool(reasons)
         print(f"{status:4} {name:32} diff-lines={diff}" + ("".join("\n     " + x for x in reasons)))
     if not a.examples:
-        failures += probes(a)
+        failures += probes(a, with_user)
     total = len(a.examples or OWNED)
     print(f"{total - failures}/{total} ok")
     return 1 if failures else 0

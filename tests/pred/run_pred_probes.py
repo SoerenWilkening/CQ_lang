@@ -12,6 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build" / "tests" / "pred" / "out"
 
@@ -21,18 +24,32 @@ def first(s: str) -> str:
 
 
 def main() -> int:
+    global OUT
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
     ap.add_argument("names", nargs="*")
+    cqtest.add_args(ap)
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     failures = 0
     probes = Path(__file__).parent / "probes"
     # A probe is probes/<name>.c with its clang -O1 output probes/<name>.O1.ll, or a hand-written IR probe
     # probes/<name>.ir.ll (a shape -O1 does not spell from C) with `; USERCHECK <fn>` lines.
-    for c in sorted(list(probes.glob("*.c")) + list(probes.glob("*.ir.ll"))):
-        name = c.name[:-len(".ir.ll")] if c.name.endswith(".ir.ll") else c.stem
+    files = sorted(list(probes.glob("*.c")) + list(probes.glob("*.ir.ll")))
+    names = [c.name[:-len(".ir.ll")] if c.name.endswith(".ir.ll") else c.stem for c in files]
+    # under ctest each probe is a unit (this runner's names filter, its outputs in a directory of its own); no rest
+    if a.list:
+        print("\n".join(names))
+        return 0
+    if a.rest:
+        return 0
+    if a.unit:
+        if a.unit not in names:
+            raise SystemExit(f"no unit {a.unit} (reconfigure: the unit list changed?)")
+        a.names = [a.unit]
+        OUT = cqtest.unit_out(a, OUT, a.unit)
+    for c, name in zip(files, names):
         if a.names and name not in a.names:
             continue
         o1 = c if c.name.endswith(".ir.ll") else c.with_suffix(".O1.ll")

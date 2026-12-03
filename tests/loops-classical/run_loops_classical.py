@@ -22,6 +22,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBES = Path(__file__).parent / "probes"
 PROBE = PROBES / "loops.O1.ll"
@@ -336,8 +339,9 @@ def check_kept(probe: Path, lowered: Path, entry: str, want, pick=None) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    cqtest.add_args(ap)
     ap.add_argument("--entry", action="append", help="check only these entries of loops.O1.ll")
     ap.add_argument("--group", action="append", choices=["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead", "narrow"],
                     help="run only these probe groups (default: all)")
@@ -345,7 +349,7 @@ def main() -> int:
     out = ROOT / "build" / "tests" / "loops-classical" / "out"
     out.mkdir(parents=True, exist_ok=True)
     failures = 0
-    want = set(a.group or (["loops"] if a.entry else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead", "narrow"]))
+    want = set(a.group or (["loops"] if a.entry and not a.list else ["loops", "slots", "rule6", "deferred", "measured", "hoisted", "carry", "fatal", "triplocal", "qram", "mxread", "memkeep", "carried", "carm", "c3nest", "c3two", "calls", "knest", "knest_cbr", "r6join", "r6mid", "c3arm", "mxnest", "c3idx", "seed", "exit_edges", "exit_arm", "rot_read", "arm_once", "rus", "sub_leave", "prev_measured", "c3_exits", "ptr_exit", "abort_cover", "mid_abort", "fall_exit", "c3_tail", "switch_dead", "r6inplace", "zext_start", "cleanup", "exit_dead", "narrow"]))
     groups = []
     if "loops" in want:
         groups.append((PROBE, a.entry or ENTRIES))
@@ -397,38 +401,43 @@ def main() -> int:
                                  ("cleanup", PRED_CLEANUP_PROBE, list(PRED_CLEANUP))):
         if g in want:
             groups.append((probe, entries))
-    for probe, entries in groups:
-        failures += check_probe(a, probe, entries, out)
-    for group, probe, table in (("rule6", RULE6_PROBE, RULE6), ("deferred", DEFERRED_PROBE, DEFERRED),
-                                 ("measured", MEASURED_PROBE, MEASURED)):
+    units = []
+    for probe, entries in groups + ([(p, re.findall(r"^define (?!internal|private)[^\n]*@(\w+)\(", p.read_text(), re.M))
+                                     for p, _ in FATAL] if "fatal" in want else []):
+        for e in entries:
+            k = probe.name.replace(".O1.ll", "") + ":" + e
+            units.append((k, lambda probe=probe, e=e, k=k: check_probe(a, probe, [e], cqtest.unit_out(a, out, k))))
+
+    def kept_unit(probe, e, kept, pick, label, k):
+        d = cqtest.unit_out(a, out, k)
+        lowered = d / (probe.stem + ".lowered.ll")
+        if not lowered.exists():
+            r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(probe), "-o",
+                                str(lowered)], capture_output=True, text=True)
+            if r.returncode != 0:
+                print("FAIL cq-lower " + probe.name + ": " + (r.stderr.strip().splitlines() or ["?"])[0], flush=True)
+                return 1
+        why = check_kept(probe, lowered, e, kept, pick)
+        print(("FAIL " if why else "ok   ") + e + label + ("" if not why else ": " + why), flush=True)
+        return bool(why)
+
+    tables = [(group, probe, table, None, " kept") for group, probe, table in
+              (("rule6", RULE6_PROBE, RULE6), ("deferred", DEFERRED_PROBE, DEFERRED), ("measured", MEASURED_PROBE, MEASURED))]
+    tables += [("memkeep", MEMKEEP_PROBE, MEMKEEP, lambda args: True, " kept")]
+    tables += [("cleanup", probe, table, lambda args: True, " kept")
+               for probe, table in ((CLEANUP_PROBE, CLEANUP), (PRED_CLEANUP_PROBE, PRED_CLEANUP))]
+    tables += [("measured", MEASURED_PROBE, MEASURED_NONE, lambda args: all(int(v, 16) == 0 for v in args),
+                " kept (measured nowhere)")]
+    for group, probe, table, pick, label in tables:
         if group not in want:
             continue
         for e, kept in table.items():
-            why = check_kept(probe, out / (probe.stem + ".lowered.ll"), e, kept)
-            print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
-            failures += bool(why)
-    if "memkeep" in want:
-        for e, kept in MEMKEEP.items():
-            why = check_kept(MEMKEEP_PROBE, out / (MEMKEEP_PROBE.stem + ".lowered.ll"), e, kept, lambda args: True)
-            print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
-            failures += bool(why)
-    if "cleanup" in want:
-        for probe, table in ((CLEANUP_PROBE, CLEANUP), (PRED_CLEANUP_PROBE, PRED_CLEANUP)):
-            for e, kept in table.items():
-                why = check_kept(probe, out / (probe.stem + ".lowered.ll"), e, kept, lambda args: True)
-                print(("FAIL " if why else "ok   ") + e + " kept" + ("" if not why else ": " + why), flush=True)
-                failures += bool(why)
-    if "measured" in want:
-        for e, kept in MEASURED_NONE.items():
-            why = check_kept(MEASURED_PROBE, out / (MEASURED_PROBE.stem + ".lowered.ll"), e, kept,
-                             lambda args: all(int(v, 16) == 0 for v in args))
-            print(("FAIL " if why else "ok   ") + e + " kept (measured nowhere)" + ("" if not why else ": " + why))
-            failures += bool(why)
-    if "fatal" in want:
-        # Owner ruling 2026-11-05: no stop for an unbuilt shape; these probes run on, and §6 judges every entry.
-        for probe, _ in FATAL:
-            entries = re.findall(r"^define (?!internal|private)[^\n]*@(\w+)\(", probe.read_text(), re.M)
-            failures += check_probe(a, probe, entries, out)
+            k = probe.name.replace(".O1.ll", "") + ":" + e + (":kept-none" if "nowhere" in label else ":kept")
+            units.append((k, lambda probe=probe, e=e, kept=kept, pick=pick, label=label, k=k:
+                          kept_unit(probe, e, kept, pick, label, k)))
+    failures += cqtest.run(a, units)
+    if a.list:
+        return 0
     print("FAILED" if failures else "ok")
     return 1 if failures else 0
 

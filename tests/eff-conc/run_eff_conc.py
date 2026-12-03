@@ -26,6 +26,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBES = Path(__file__).parent / "probes"
 ENTRIES = ["p_vol_internal", "p_vol_observable", "p_atomic_classical", "p_vol_local", "p_atomic_rmw"]
@@ -148,57 +151,81 @@ def lower(a, src: Path, dest: Path):
                            str(dest)], capture_output=True, text=True)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
-    ap.add_argument("--entry", action="append", help="check only these entries")
-    a = ap.parse_args()
-    out = ROOT / "build" / "tests" / "eff-conc" / "out"
-    out.mkdir(parents=True, exist_ok=True)
-    failures = 0
+def lowered(a, mod: str, d: Path, memo={}):
+    """The lowering of module `mod` into `d` (cq-lower and plain cq-verify), memoized: (path, None) or (None, failure)."""
+    if (mod, d) not in memo:
+        dest = d / mod.replace(".O1.ll", ".lowered.ll")
+        r = lower(a, PROBES / mod, dest)
+        if r.returncode != 0:
+            memo[mod, d] = None, "FAIL cq-lower " + mod + ": " + r.stderr.strip()
+        else:
+            v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
+                                str(dest)], capture_output=True, text=True)
+            memo[mod, d] = (None, "FAIL cq-verify " + mod + ": " + v.stderr.strip()) if v.returncode != 0 else (dest, None)
+    return memo[mod, d]
 
+
+def check_entry(a, mod: str, e: str, d: Path) -> int:
+    lowered_path, err = lowered(a, mod, d)
+    if err:
+        print(err)
+        return 1
+    probe = PROBES / mod
+    text = lowered_path.read_text()
+    b = body(text, e)
+    why = []
+    if not b:
+        why.append("no lowered body")
+    must, mustnot = SHAPES[e]
+    if must and not re.search(must, b):
+        why.append("missing: " + must)
+    if mustnot and re.search(mustnot, b):
+        why.append("present: " + mustnot)
+    c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered", str(lowered_path),
+                        "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker",
+                       env=dict(os.environ, CQ_ROOTS_EXTRA=",".join(ROOTS.get(mod, []))))
+    if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+        why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
+    print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
+    return bool(why)
+
+
+def check_files(a, out: Path) -> int:
+    """The checks that are not one entry's: ERRORS and each module's lowering."""
+    failures = 0
     for name, text in ERRORS.items():
         r = lower(a, PROBES / name, out / ("err_" + name))
         ok = r.returncode != 0 and text in r.stderr
         failures += not ok
         print(f"{'ok' if ok else 'FAIL':4} {name}" + ("" if ok else "\n     expected: " + text + "\n     got: " +
                                                         (r.stderr.strip() or "exit 0")))
+    for mod in MODULES:
+        _, err = lowered(a, mod, out)
+        if err:
+            print(err)
+            failures += 1
+    return failures
 
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    ap.add_argument("--entry", action="append", help="check only these entries")
+    cqtest.add_args(ap)
+    a = ap.parse_args()
+    out = ROOT / "build" / "tests" / "eff-conc" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    units = []
     for mod, entries in MODULES.items():
-        probe = PROBES / mod
-        lowered = out / mod.replace(".O1.ll", ".lowered.ll")
-        r = lower(a, probe, lowered)
-        if r.returncode != 0:
-            print("FAIL cq-lower " + mod + ": " + r.stderr.strip())
-            failures += 1
-            continue
-        v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
-                            str(lowered)], capture_output=True, text=True)
-        if v.returncode != 0:
-            print("FAIL cq-verify " + mod + ": " + v.stderr.strip())
-            failures += 1
-            continue
-        text = lowered.read_text()
         for e in entries:
             if a.entry and e not in a.entry:
                 continue
-            b = body(text, e)
-            why = []
-            if not b:
-                why.append("no lowered body")
-            must, mustnot = SHAPES[e]
-            if must and not re.search(must, b):
-                why.append("missing: " + must)
-            if mustnot and re.search(mustnot, b):
-                why.append("present: " + mustnot)
-            c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered", str(lowered),
-                                "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker",
-                               env=dict(os.environ, CQ_ROOTS_EXTRA=",".join(ROOTS.get(mod, []))))
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
-            failures += bool(why)
-            print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
+            k = mod.replace(".O1.ll", "") + ":" + e
+            units.append((k, lambda mod=mod, e=e, k=k: check_entry(a, mod, e, cqtest.unit_out(a, out, k))))
+    failures = cqtest.run(a, units, lambda: check_files(a, out))
+    if a.list:
+        return 0
     print("FAIL" if failures else "ok", f"({failures} failing)")
     return 1 if failures else 0
 

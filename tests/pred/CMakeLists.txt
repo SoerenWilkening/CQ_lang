@@ -4,10 +4,9 @@ target_include_directories(pred_unit PRIVATE "${CMAKE_SOURCE_DIR}/pass/lib/pred"
 target_compile_definitions(pred_unit PRIVATE CQ_SPEC_DIR="${CQ_SPEC_DIR}")
 
 # cq-1b92: C probes through the real plugin, §6 against their C programs (cqcheck user).
-add_test(NAME pred_probes
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_pred_probes.py
-          --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT}
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+cq_add_unit_tests(pred_probes ${CMAKE_CURRENT_SOURCE_DIR}/run_pred_probes.py
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/probes/*
+  ARGS --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT})
 
 # cq-tdqrq: the leak rule on a real host exit, the exit status, their mutants.
 add_test(NAME pred_host_end

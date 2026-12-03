@@ -67,6 +67,32 @@ function(cq_add_python_unit_classes prefix script workdir env)
   endforeach()
 endfunction()
 
+# cq_add_unit_tests(<suite> <script> DEPENDS <globs...> [ENV <var=value...>] ARGS <args...>): one ctest test
+# <suite>.<key> per unit key `<script> --list` prints (tests/cqtest.py; --list takes no other argument), run as
+# `<script> <args> --unit <key>`, and the test <suite> as `<script> <args> --rest` (the checks that are not a unit).
+# The list is read at configure time, and again when the script or a file matching a DEPENDS glob changes. Every test
+# runs with CQCHECK_JOBS=1 (ctest -j is the parallelism: no test fans out checker workers) and label sec6.
+function(cq_add_unit_tests suite script)
+  cmake_parse_arguments(U "" "" "DEPENDS;ENV;ARGS" ${ARGN})
+  file(GLOB deps CONFIGURE_DEPENDS ${U_DEPENDS})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}" "${CMAKE_SOURCE_DIR}/tests/cqtest.py" ${deps})
+  execute_process(COMMAND ${Python3_EXECUTABLE} ${script} --list
+    OUTPUT_VARIABLE keys RESULT_VARIABLE rc ERROR_VARIABLE err WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "cq: ${script} --list failed: ${err}")
+  endif()
+  string(STRIP "${keys}" keys)
+  string(REPLACE "\n" ";" keys "${keys}")
+  set(env "CQCHECK_JOBS=1" ${U_ENV})
+  foreach(k ${keys})
+    add_test(NAME ${suite}.${k} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} --unit ${k}
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    set_tests_properties(${suite}.${k} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
+  endforeach()
+  add_test(NAME ${suite} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} --rest WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  set_tests_properties(${suite} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
+endfunction()
+
 file(GLOB CQ_TEST_CMAKE CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*/CMakeLists.txt")
 foreach(f ${CQ_TEST_CMAKE})
   get_filename_component(d "${f}" DIRECTORY)

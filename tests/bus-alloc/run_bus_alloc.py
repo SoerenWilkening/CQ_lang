@@ -47,6 +47,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cqtest  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 PROBES = Path(__file__).parent / "probes"
 OUT = ROOT / "build" / "tests" / "bus-alloc" / "out"
@@ -438,16 +441,41 @@ def check_calloc(a):
 
 
 def main():
+    global OUT
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
     ap.add_argument("--entry", action="append")
+    cqtest.add_args(ap)
     a = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
+    # under ctest: each entry with a §6 run is a unit (this runner's --entry filter, its outputs in a directory of its
+    # own); the rest is K2 and the argv probes (structural)
+    names = list(dict.fromkeys([*[fn for t in INPLACE.values() for fn in t], *HOSTLOAD, *INPLACE_PRED, *LOADRELAX, *CELL,
+                                *CELL_READER, *TABLES, *HOSTGLOBAL, *NOBUILTIN, *CALLOC, *ENTRIES]))
+    if a.list:
+        print("\n".join(names))
+        return 0
+    if a.unit:
+        if a.unit not in names:
+            raise SystemExit(f"no unit {a.unit} (reconfigure: the unit list changed?)")
+        a.entry = [a.unit]
+        OUT = cqtest.unit_out(a, OUT, a.unit)
+        return run_entries(a)
     failures = 0
     for why in check_k2(a):
         print("FAIL k2: " + why)
         failures += 1
+    failures += check_argv(a)
+    if a.rest:
+        print("FAILED" if failures else "ok")
+        return 1 if failures else 0
+    return 1 if run_entries(a) or failures else 0
+
+
+def run_entries(a):
+    """Every check of the entries a.entry names (all when None) but K2 and argv."""
+    failures = 0
     failures += check_inplace(a)
     failures += check_hostload(a)
     failures += check_hostload(a, "inplace_pred", INPLACE_PRED)
@@ -456,7 +484,6 @@ def main():
     failures += check_hostload(a, "cell_reader", CELL_READER)
     failures += check_hostload(a, "tables", TABLES)
     failures += check_hostload(a, "hostglobal", HOSTGLOBAL)
-    failures += check_argv(a)
     failures += check_cell_callees(a)
     failures += check_nobuiltin(a)
     failures += check_calloc(a)

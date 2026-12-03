@@ -1,8 +1,7 @@
 # tests/spine (cq-w0-construct): owned examples and probes through the real cq-lower plugin.
-add_test(NAME spine
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_spine.py
-          --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT} --spec ${CQ_SPEC_DIR}
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+cq_add_unit_tests(spine ${CMAKE_CURRENT_SOURCE_DIR}/run_spine.py
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/probes/*.ll
+  ARGS --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT} --spec ${CQ_SPEC_DIR})
 
 # Rule 18 copy-out at a clone's return (cq-b0w). Linked with every pass module except
 # calls/Calls.cpp, whose functions the test supplies (materialize is a test double: cq-w1-calls owns
