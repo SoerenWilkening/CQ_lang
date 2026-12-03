@@ -50,20 +50,27 @@ function(cq_add_unit_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-# cq_add_python_unit_classes(<prefix> <script> <workdir> <env>): one test <prefix>-<Class> per
+# cq_add_python_unit_classes(<prefix> <script> <workdir> <env> [<dir>...]): one test <prefix>-<Class> per
 # unittest.TestCase class of <script>, each under heavy.sh's cap on its own (cq-fbii, owner
 # 2026-11-01: a suite that only passes per class is registered per class). New classes register on
-# the next configure.
+# the next configure. A class's pass is replayed while nothing it reads changed (tests/cqcached.py: the checker, the
+# script's directory and each further <dir> it reads, pass/, the built plugin, the spec pins, the toolchain).
 function(cq_add_python_unit_classes prefix script workdir env)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}")
   file(STRINGS "${script}" lines REGEX "^class [A-Za-z0-9_]+\\(unittest\\.TestCase\\)")
   if(NOT lines)
     message(FATAL_ERROR "cq: no unittest.TestCase class in ${script}")
   endif()
+  get_filename_component(sdir "${script}" DIRECTORY)
+  set(dirs --dir ${sdir})
+  foreach(d ${ARGN})
+    list(APPEND dirs --dir ${d})
+  endforeach()
   foreach(l ${lines})
     string(REGEX REPLACE "^class ([A-Za-z0-9_]+).*" "\\1" cls "${l}")
     add_test(NAME ${prefix}-${cls}
-      COMMAND ${Python3_EXECUTABLE} ${script} -v ${cls}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/cqcached.py ${dirs} --plugin $<TARGET_FILE:CQLower> --
+              ${Python3_EXECUTABLE} ${script} -v ${cls}
       WORKING_DIRECTORY ${workdir})
     set_tests_properties(${prefix}-${cls} PROPERTIES ENVIRONMENT "${env}" TIMEOUT 600)
   endforeach()

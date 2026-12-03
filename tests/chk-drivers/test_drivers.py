@@ -340,9 +340,17 @@ BAKED_CHUNK = 4096
 
 class RuntimeSamples(unittest.TestCase):
     """cq-7lrz acceptance: the run-time driver (cq-arch Z2) passes every argument bit-identical to the
-    baked driver, over the drivers' full sample sets of RUNTIME_EXAMPLES."""
+    baked driver, over the drivers' full sample sets of RUNTIME_EXAMPLES. Under ctest's light default (CQ_TEST_LIGHT=1,
+    no CQ_TEST_FULL=1) the sample sets are CQ_QUICK's: the same examples, classes, edges and specials, fewer random
+    samples."""
 
     def test_bit_identical_to_baked(self):
+        from unittest import mock
+        light = os.environ.get("CQ_TEST_LIGHT") == "1" and os.environ.get("CQ_TEST_FULL") != "1"
+        with mock.patch.dict(os.environ, {"CQ_QUICK": "1"} if light else {}):
+            self._bit_identical_to_baked()
+
+    def _bit_identical_to_baked(self):
         from concurrent.futures import ThreadPoolExecutor
         widths, specials, total = set(), 0, 0
         for n in RUNTIME_EXAMPLES:
