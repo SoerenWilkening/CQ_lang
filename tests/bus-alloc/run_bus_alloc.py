@@ -24,7 +24,8 @@ _controlled; each entry §6-equal (`--light`).
 probes/cell.O1.ll (cq-iyl1a): rules 5, 9, 20 at a classical address: the in-place form's gates on the cell handle (plain,
 under a predicate, in cq_invert, in a callee and its _ctl clone), a load read through the cell handle (in a callee and its
 twin too), a measured load measured on the cell handle; a load copy that stays (read after an in-place gate on its cell,
-the value of a store) and a composite update under a predicate that keeps its swaps; each entry §6-equal (`--light`).
+the value of a store) and a composite update under a predicate that keeps its swaps; __cq_data at a classical address
+(cq-q4ykp: a computed value stored or swapped back, not a pointer, not in the cell form); each entry §6-equal (`--light`).
 probes/cell_reader.O1.ll (cq-xdp8z): rule 5's in-place form with changes whose stored zext is read outside the chain, and
 a load copy the next form un-copies only when nothing computed from it is read after the store; §6-equal (`--light`).
 probes/tables.O1.ll (cq-xdp8z, cq-810fs): rule 20 constant tables (SPEC_ISSUES): a load at a quantum index is the unary-
@@ -178,6 +179,7 @@ LOADRELAX = {
 CELL_GATE = r"(%\d+) = call i32 @cqrt_cell_{w}\(i32 %\d+, i64 %\d+\)\n\s*call void @cqrt_{g}\("
 CELL_MEASURE = r"(%\d+) = call i32 @cqrt_cell_i1\([^\n]*\n\s*%\d+ = call i1 @cqrt_measure_i1\(i32 \1\)"
 NO_BUS = [r"@cqrt_qram_load_", r"@cqrt_qram_swap_"]
+DATA_AT = r"call void @__cq_data\(i32 (%\d+)\)\n\s*call void @cqrt_qram_{op}\(i32 %\d+, i64 [^\n]*, i32 \1\)"
 CELL = {
     "ce_inplace": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", CELL_MEASURE], NO_BUS),
     "ce_add": ([CELL_GATE.format(w="i32", g="add_i32") + r"i32 %\d+, i32 \1\)\n\s*call void @cqrt_xorc_i32\(i32 \1, i32 6\)"],
@@ -194,7 +196,13 @@ CELL = {
     "ce_invert": ([r"@cqrt_invert_begin\(\)(?:[^\n]*\n)*?\s*" + CELL_GATE.format(w="i1", g="ry_i1") +
                    r"i32 \1, (?:[^\n]*\n)*?\s*call void @cqrt_invert_end\(\)"], NO_BUS),
     "ce_callee": ([r"call fastcc void @__cq_q_rot_\w+_ctl\(", r"call fastcc void @__cq_q_rd_\w+_unc\("], NO_BUS),
+    # rule 20 Data at a classical address (cq-q4ykp): the computed long stored is announced, the pointer is not
+    "ce_data": ([DATA_AT.format(op="store_i64_hl").replace(r"i64 [^\n]*", r"i64 [^\n]*@L, [^\n]*")],
+                [r"@__cq_data\([^\n]*\n\s*call void @cqrt_qram_store_i64_hl\([^\n]*@P, "]),
 }
+# ce_pred's composite update at a classical address announces the rail it swaps back; ce_add's cell form has no rail
+CELL["ce_pred"][0].append(DATA_AT.format(op="swap_i32_hl"))
+CELL["ce_add"][1].append(r"(%\d+) = call i32 @cqrt_cell_i32\((?:[^\n]*\n)*?\s*call void @__cq_data\(i32 \1\)")
 # cq-xdp8z: the in-place form with changes, its zext read outside the chain; T[idx] read after the next form's store
 CELL_READER = {"cr_reader": ([CELL_GATE.format(w="i1", g="ry_i1") + r"i32 \1, ", DECODE := r"@cq_template_and_i1\("],
                              [r"@cqrt_qram_load_i8\("])}   # T[idx]: the constant-table lookup (cq-xdp8z), no bus load

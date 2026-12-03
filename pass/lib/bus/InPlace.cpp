@@ -1360,8 +1360,11 @@ void emitSteps(LoweringContext &ctx, const Form &F, unsigned from, unsigned to, 
     else
       cur = updateAndClean(ctx, st, cur, F.U, c);
   }
-  if (!F.S || storesData(F.S->getValueOperand()))   // rule 20 Data: the rail swapped back (an atomic add/sub/xor's too)
-    announceData(ctx, addr, cur);
+  // Rule 20 Data: the rail swapped back (an atomic add/sub/xor's too), at a classical address too (cq-q4ykp).
+  // shortcut: the cell form has no rail to announce (BACKEND_ABI §1.10 takes no cell handle there); announce the cell
+  // handle once the ABI and the backend take one.
+  if (!cell && (!F.S || storesData(F.S->getValueOperand())))
+    announceData(ctx, cur);
   Instruction *in = cell ? &*std::prev(ctx.B().GetInsertPoint()) : swapCell(ctx, F.U, addr, cur, c);
   // Rule 5: the steps' other operands are undone after the second swap, a bus load copy too (`*p += *q`: its un-copy at
   // an address rail may read this cell, 191; between the swaps the cell holds |0>).

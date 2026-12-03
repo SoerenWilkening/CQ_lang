@@ -103,3 +103,16 @@ int ce_callee(int a) {
     for (int i = 0; i < N; i++) s += cq_measure(x[i]);
     return s;
 }
+
+/* rule 20 Data at a classical address (cq-q4ykp): a computed integer stored is announced (__cq_data), a pointer stored
+   is not (ce_pred: the composite update's rail is announced; ce_add: the cell form has no rail to announce) */
+int GA, GB;
+int *P[2];
+long L[2];
+int ce_data(int a) {
+    bool t = a & 1;
+    cq_theta(&t, 0.5);
+    P[1] = t ? &GA : &GB;
+    L[1] = (long)t + 7;
+    return cq_measure(t) + (int)cq_measure(L[1]);
+}
