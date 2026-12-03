@@ -180,7 +180,8 @@ def check_entry(a, name: str, e: str, d: Path) -> int:
     if sorted(MARKER.findall(b)) != sorted(MARKER.findall(body(probe.read_text(), e))):
         why.append("the cqrt_invert_begin/_end calls are not the entry's markers")
     c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered",
-                        str(d / name.replace(".O1.ll", ".lowered.ll")), "--entry", e], capture_output=True, text=True,
+                        str(d / name.replace(".O1.ll", ".lowered.ll")), "--entry", e, *cqtest.light()],
+                       capture_output=True, text=True,
                        cwd=ROOT / "checker")
     if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
         why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
@@ -200,7 +201,7 @@ def check_mutant(a, name: str, e: str, fn: str, line, d: Path) -> int:
     mutant = d / f"mutant_{e}.lowered.ll"
     mutant.write_text(text.replace(entry, mut_e) + "\n" + mut_f + "\n")
     c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(PROBES / name), "--lowered", str(mutant),
-                        "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
+                        "--entry", e, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
     if "FAIL: the lowered program differs" not in c.stdout + c.stderr:
         why.append("cqcheck user does not reject it: " + (c.stdout + c.stderr).strip()[-1000:])
     print(f"{'ok' if not why else 'FAIL':4} mutant {e} (rejected)" + "".join("\n     " + x for x in why))

@@ -66,7 +66,7 @@ def main() -> int:
                 reasons.append("cq-verify: " + first(v.stderr))
             for fn in re.findall(r"^(?://|;) USERCHECK (\w+)$", c.read_text(), re.M):
                 u = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(o1), "--lowered", str(dest),
-                                    "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
+                                    "--entry", fn, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
                 if u.returncode != 0 or "PASS" not in u.stdout + u.stderr:
                     reasons.append(f"{fn}: §6 against the C program: " + first(u.stdout + u.stderr))
         failures += bool(reasons)

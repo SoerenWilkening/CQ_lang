@@ -1,5 +1,7 @@
 # CQ_lang build. Toolchain: brew llvm@19 (19.1.7), never Apple clang.
 #   cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build
+#   (light §6 sampling in the per-entry suites; CQ_TEST_FULL=1 ctest --test-dir build for full sampling, see
+#   cq_add_unit_tests below)
 cmake_minimum_required(VERSION 3.20)
 
 set(CQ_LLVM_PREFIX "/usr/local/opt/llvm@19" CACHE PATH "brew llvm@19 prefix")
@@ -72,6 +74,9 @@ endfunction()
 # `<script> <args> --unit <key>`, and the test <suite> as `<script> <args> --rest` (the checks that are not a unit).
 # The list is read at configure time, and again when the script or a file matching a DEPENDS glob changes. Every test
 # runs with CQCHECK_JOBS=1 (ctest -j is the parallelism: no test fans out checker workers) and label sec6.
+# Light sampling under ctest: CQ_TEST_LIGHT=1 makes the suite's full-sampling `cqcheck user` runs `--light` (no trip-count
+# or totalization search; tests/cqtest.py light()), except where a runner keeps full sampling for an entry whose mutant
+# light does not reject. `CQ_TEST_FULL=1 ctest -L sec6` runs them at full sampling: CI should run that.
 function(cq_add_unit_tests suite script)
   cmake_parse_arguments(U "" "" "DEPENDS;ENV;ARGS" ${ARGN})
   file(GLOB deps CONFIGURE_DEPENDS ${U_DEPENDS})
@@ -83,7 +88,7 @@ function(cq_add_unit_tests suite script)
   endif()
   string(STRIP "${keys}" keys)
   string(REPLACE "\n" ";" keys "${keys}")
-  set(env "CQCHECK_JOBS=1" ${U_ENV})
+  set(env "CQCHECK_JOBS=1;CQ_TEST_LIGHT=1" ${U_ENV})
   foreach(k ${keys})
     add_test(NAME ${suite}.${k} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} --unit ${k}
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

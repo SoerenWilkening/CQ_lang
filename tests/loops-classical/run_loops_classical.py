@@ -296,7 +296,7 @@ def check_probe(a, probe: Path, entries, out: Path) -> int:
         t0 = time.time()
         try:
             c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered", str(lowered),
-                                "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker",
+                                "--entry", e, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker",
                                timeout=ENTRY_LIMIT)
             if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
                 why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])

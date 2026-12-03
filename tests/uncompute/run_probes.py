@@ -114,7 +114,7 @@ def check_case(a, case, out: Path) -> int:
                 why.append(f"{n} matches of {m}, at most {most}")
         c = subprocess.CompletedProcess([], 0, "PASS", "") if expect == "lower" else subprocess.run(
             [sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-             "--entry", entry], capture_output=True, text=True, cwd=ROOT / "checker")
+             "--entry", entry, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
             why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
     print(("FAIL " if why else "ok   ") + probe + ":" + entry + ("" if not why else ": " + "; ".join(why)))

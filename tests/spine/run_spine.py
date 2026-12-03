@@ -52,7 +52,7 @@ def usercheck_fns(p: Path) -> list:
 
 def usercheck(p: Path, dest: Path, fn: str) -> list:
     c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(p), "--lowered", str(dest),
-                        "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
+                        "--entry", fn, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
     if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
         return [f"{fn}: §6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1]]
     return []

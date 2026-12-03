@@ -596,6 +596,17 @@ CASES = [
 ]
 
 
+def sampling(probe: str, entry: str) -> list:
+    """The case's --samples, else ctest's light mode unless the entry keeps full sampling."""
+    if probe in SAMPLES:
+        return ["--samples", str(SAMPLES[probe])]
+    return cqtest.light(full=(probe, entry) in FULL_SAMPLING)
+
+
+# Entries whose mutant ("wrong:"/"reject:") light sampling does not reject: their §6 runs keep full sampling under ctest
+FULL_SAMPLING = set()
+
+
 def check_case(a, case, out: Path) -> int:
     probe, entry, flags, expect, match = case
     src = PROBES / (probe + ".O1.ll")
@@ -608,14 +619,14 @@ def check_case(a, case, out: Path) -> int:
     elif expect.startswith("frozen: "):
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered",
                             str(PROBES / expect[len("frozen: "):]), "--entry", entry,
-                            *(["--samples", str(SAMPLES[probe])] if probe in SAMPLES else [])],
+                            *sampling(probe, entry)],
                            capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode != 0:
             why.append(f"§6 exited {c.returncode}, expected the frozen lowering accepted: " + c.stdout.strip()[-400:])
     elif expect.startswith("wrong: "):
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered",
                             str(PROBES / expect[len("wrong: "):]), "--entry", entry,
-                            *(["--samples", str(SAMPLES[probe])] if probe in SAMPLES else [])],
+                            *sampling(probe, entry)],
                            capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode != 1:
             why.append(f"§6 exited {c.returncode}, expected the wrong program rejected")
@@ -627,7 +638,7 @@ def check_case(a, case, out: Path) -> int:
         mutant = lowered.with_suffix(".reject.ll")
         mutant.write_text("".join(kept))
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(mutant),
-                            "--entry", entry, *(["--samples", str(SAMPLES[probe])] if probe in SAMPLES else [])],
+                            "--entry", entry, *sampling(probe, entry)],
                            capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode != 1:
             why.append(f"§6 exited {c.returncode}, expected the wrong program rejected")
@@ -642,7 +653,7 @@ def check_case(a, case, out: Path) -> int:
                 why.append("no match for " + m)
         c = subprocess.CompletedProcess([], 0, "PASS", "") if expect == "lower" else subprocess.run(
             [sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-             "--entry", entry, *(["--samples", str(SAMPLES[probe])] if probe in SAMPLES else [])],
+             "--entry", entry, *sampling(probe, entry)],
             capture_output=True, text=True, cwd=ROOT / "checker")
         # "structure": the program reads a deferred host result on every input (ruling cq-dbtpi): no input is
         # compared, the verdict is PASS (STRUCTURE ONLY), exit 3

@@ -408,7 +408,7 @@ def check_nobuiltin(a):
         if re.search(r"call [^@]*@(malloc|calloc|realloc|free)\(", b):
             why.append("a host allocation call is left")
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-                            "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
+                            "--entry", fn, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode or "PASS" not in c.stdout + c.stderr:
             why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1][:400])
         print(("FAIL " if why else "ok   ") + fn + ("" if not why else ": " + "; ".join(why)))
@@ -432,7 +432,7 @@ def check_calloc(a):
         why = [] if b else ["no lowered body"]
         why += [f"no {p}" for p in CALLOC[fn] if not re.search(p, b)]
         c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-                            "--entry", fn], capture_output=True, text=True, cwd=ROOT / "checker")
+                            "--entry", fn, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker")
         if c.returncode or "PASS" not in c.stdout + c.stderr:
             why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1][:400])
         print(("FAIL " if why else "ok   ") + fn + ("" if not why else ": " + "; ".join(why)))

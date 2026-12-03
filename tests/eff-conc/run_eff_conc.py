@@ -182,7 +182,7 @@ def check_entry(a, mod: str, e: str, d: Path) -> int:
     if mustnot and re.search(mustnot, b):
         why.append("present: " + mustnot)
     c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(probe), "--lowered", str(lowered_path),
-                        "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker",
+                        "--entry", e, *cqtest.light()], capture_output=True, text=True, cwd=ROOT / "checker",
                        env=dict(os.environ, CQ_ROOTS_EXTRA=",".join(ROOTS.get(mod, []))))
     if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
         why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])

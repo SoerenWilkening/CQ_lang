@@ -6,9 +6,18 @@ A runner lists its units (an entry and the checks made on it), each a key and a 
   --rest        run what is not a unit (the per-file checks), nothing else
   (neither)     every unit in order, then the rest: the suite as one test, as before
 
+Sampling under ctest: CMake sets CQ_TEST_LIGHT=1 on these tests, and a §6 run the suite makes at full sampling then
+passes `cqcheck user --light` (`light()`); CQ_TEST_FULL=1 in ctest's environment gives full sampling back.
 """
+import os
 import re
 from pathlib import Path
+
+
+def light(full: bool = False) -> list:
+    """['--light'] under ctest's light default, else []. `full`: this check keeps full sampling."""
+    on = os.environ.get("CQ_TEST_LIGHT") == "1" and os.environ.get("CQ_TEST_FULL") != "1"
+    return ["--light"] if on and not full else []
 
 
 def add_args(ap) -> None:
