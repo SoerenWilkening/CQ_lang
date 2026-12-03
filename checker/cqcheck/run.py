@@ -3389,6 +3389,9 @@ def run_samples(lowered: Path, spec: DriverSpec, samples: Iterable[dict], side: 
         done = [out[i] for i in todo]
         if not any(v.get("what") in ("timeout", "runner") for r in done for v in (r.violations or [])):
             save_runs("eval", key, ({f: getattr(r, f) for f in _RESULT_FIELDS} for r in done))
+        else:
+            from cqcheck import verdictcache
+            verdictcache.UNCACHEABLE.append("a lowered sample ended by timeout or a runner crash")
     hfns = json.loads((prog.parent / "handle_rets.json").read_text())   # cq-n6a0
     out = [resolve_handle_rets(r, hfns) if r.violations is not None else _drop_hn(r) for r in out]
     return out  # type: ignore[return-value]

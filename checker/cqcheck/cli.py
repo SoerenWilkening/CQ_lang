@@ -11,7 +11,8 @@
   progress                tests/progress.tsv: rule, witnesses, passing, failing
   user --o1 X --lowered Y --entry FN [--samples N] [--light] [--tape-clean]
                           usercheck (user.main(o1, lowered, entry, samples)); --tape-clean: a tape region
-                          rail not 0 at exit fails (user.tape_clean)
+                          rail not 0 at exit fails (user.tape_clean). A verdict whose inputs are unchanged is
+                          replayed from the verdict cache (verdictcache; CQCHECK_NO_VERDICT_CACHE=1 disables it)
 
 Launcher (cq-8m6v): <build>/cqcheck-tools/cqcheck <args> is `python3 -m cqcheck <args>` without the pyenv
 shim's start and without site-packages (checker/native/cqcheck_launch.c; built by the cqcheck_tools
@@ -171,7 +172,8 @@ def cmd_progress(a) -> int:
 
 
 def cmd_selftest(a) -> int:
-    from cqcheck import mutants
+    from cqcheck import mutants, verdictcache
+    os.environ[verdictcache.OFF_ENV] = "1"   # the selftest never reads a stored verdict, nor do the checks it starts
     return mutants.selftest()
 
 
@@ -181,8 +183,10 @@ def cmd_baseline(a) -> int:
 
 
 def cmd_user(a) -> int:
-    from cqcheck import user
-    return user.main(a.o1, a.lowered, a.entry, a.samples, a.light, a.tape_clean)
+    from cqcheck import user, verdictcache
+    return verdictcache.cached("user", {"entry": a.entry, "samples": a.samples, "light": a.light, "tape_clean": a.tape_clean},
+                               {"o1": a.o1, "lowered": a.lowered},
+                               lambda: user.main(a.o1, a.lowered, a.entry, a.samples, a.light, a.tape_clean))
 
 
 def main(argv: Optional[List[str]] = None) -> int:
