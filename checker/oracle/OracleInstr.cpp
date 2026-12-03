@@ -773,6 +773,19 @@ public:
   // A rule 5 update: the stored value is the same pointer's load through cq_theta steps and casts or arithmetic
   // (bus/InPlace.cpp's shape, "y may be the value forwarded from the preceding store": a store of that pointer's in turn).
   // shortcut: the shape only, not InPlace.cpp's conditions; a store it reads otherwise than the pass shows as a mismatch.
+  // One cell: the same pointer, or the same gep of it made again (cq-94wsz: -O1 recomputes `gep %x, 1` after a cq_invert
+  // marker's asm fence, so the region's store and the load before it name one cell by two SSA values).
+  static bool samePtr(const Value *a, const Value *b) {
+    if (a == b)
+      return true;
+    auto *ga = dyn_cast<GetElementPtrInst>(a), *gb = dyn_cast<GetElementPtrInst>(b);
+    if (!ga || !gb || !ga->isSameOperationAs(gb) || ga->getNumOperands() != gb->getNumOperands())
+      return false;
+    for (unsigned k = 0; k < ga->getNumOperands(); ++k)
+      if (!samePtr(ga->getOperand(k), gb->getOperand(k)))
+        return false;
+    return true;
+  }
   static bool ruleFiveUpdate(const Instruction &I) {
     auto *St = dyn_cast<StoreInst>(&I);
     if (!St)
@@ -786,7 +799,7 @@ public:
       if (!seen.insert(v).second || seen.size() > 64)
         continue;
       if (auto *L = dyn_cast<LoadInst>(v)) {
-        if (L->getPointerOperand() == p)
+        if (samePtr(L->getPointerOperand(), p))
           return true;
         continue;
       }
@@ -818,7 +831,7 @@ public:
     // it left in the cell is the pass's in-place form; cq-yv1ju: on a value a plain store copied, it rotates the value).
     bool crossed = false, loaded = false;   // loaded: a load of another cell between the region's begin and St
     for (const Instruction *J = St->getPrevNode(); J; J = J->getPrevNode()) {
-      if (auto *L = dyn_cast<LoadInst>(J); L && !crossed && L->getPointerOperand() != p)
+      if (auto *L = dyn_cast<LoadInst>(J); L && !crossed && !samePtr(L->getPointerOperand(), p))
         loaded = true;
       if (auto *CB = dyn_cast<CallBase>(J)) {
         const Function *G = CB->getCalledFunction();
@@ -826,7 +839,7 @@ public:
           return false;
         crossed |= CB->isInlineAsm() || (G && G->getName().starts_with("__cq_invert_"));
       }
-      if (auto *S2 = dyn_cast<StoreInst>(J); S2 && S2->getPointerOperand() == p) {
+      if (auto *S2 = dyn_cast<StoreInst>(J); S2 && samePtr(S2->getPointerOperand(), p)) {
         const Value *y = S2->getValueOperand();
         if (auto *Z = dyn_cast<ZExtInst>(y); Z && !seen.count(y))
           y = Z->getOperand(0);   // rule 5 Width casts: the forwarded value at the narrow width (`zext i1 %t` of a _Bool)
