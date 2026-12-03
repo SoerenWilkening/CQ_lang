@@ -39,3 +39,20 @@ int g_list(void) {
     if (c) { cq_invert_begin(); cq_tape_begin(1); gen(&b, list); cq_tape_end(); cq_invert_end(); }
     return 8 * cq_measure(list[0]) + 64 * cq_measure(list[1]);
 }
+
+/* g_tid: the tape id is a formal. In tid_run's all-ones table clone (CR §1.4: every externally visible function has one,
+ * `main` included, whose argv is then a rail) the id is quantum: that clone opens no region and is lowered as outside
+ * one (SPEC_ISSUES.md). Before: the structural verifier rejected cqrt_keep_begin with a handle (the Algorithms walk's
+ * test_walk with k from argv). */
+__attribute__((noinline)) int tid_run(int k) {
+    bool c = 0, b0 = 0, b1 = 0;
+    cq_theta(&c, 1.0);
+    cq_theta(&b0, 1.0);
+    cq_theta(&b1, 1.0);
+    unsigned char b = (unsigned char)(b0 + 2 * b1);
+    int size = 0;
+    if (c) { cq_tape_begin(k + 1); size ^= genr(&b); cq_tape_end(); }
+    if (c) { cq_invert_begin(); cq_tape_begin(k + 1); size ^= genr(&b); cq_tape_end(); cq_invert_end(); }
+    return cq_measure(size);
+}
+int g_tid(void) { return tid_run(2); }

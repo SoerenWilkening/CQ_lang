@@ -106,9 +106,23 @@ bool tapeAt(LoweringContext &ctx, const Instruction *I) {
     return false;
   if (!sh.tapeInsts) {
     sh.tapeInsts.emplace();
-    markerRegion(*sh.orig, "__cq_tape_begin", "__cq_tape_end", *sh.tapeInsts);
+    if (!quantumTapeId(ctx))
+      markerRegion(*sh.orig, "__cq_tape_begin", "__cq_tape_end", *sh.tapeInsts);
   }
   return sh.tapeInsts->count(I) != 0;
+}
+
+bool quantumTapeId(LoweringContext &ctx) {
+  Shared &sh = shared(ctx);
+  if (!sh.orig)
+    return false;
+  for (const BasicBlock &BB : *sh.orig)
+    for (const Instruction &I : BB)
+      if (auto *c = dyn_cast<CallBase>(&I))
+        if (const Function *G = c->getCalledFunction();
+            G && G->getName() == "__cq_tape_begin" && c->arg_size() == 1 && isQ(ctx, c->getArgOperand(0)))
+          return true;
+  return false;
 }
 
 Shared &shared(LoweringContext &ctx) {

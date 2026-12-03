@@ -2456,7 +2456,17 @@ void Analyzer::lift(CallBase &CB, Function *G, ArrayRef<Value *> actualsIn, bool
     rm = 2;
   // cq-4xyix (CR rule 5 Tape region): a callee with a body called inside a tape region (between the markers, or from a
   // `_keep` clone) is its `_keep` clone: the stores and overtaken load copies of its body run inside the region too.
-  bool tape = (cur->tape || inTapeRegion(CB)) && !G->isDeclaration() && !hostM(*G);
+  // A tape id quantum in this specialization (a table clone's formal) opens no region in it (spine::quantumTapeId).
+  auto quantumId = [&] {
+    for (const BasicBlock &BB : *CB.getFunction())
+      for (const Instruction &I : BB)
+        if (auto *c = dyn_cast<CallBase>(&I))
+          if (const Function *H = c->getCalledFunction();
+              H && H->getName() == "__cq_tape_begin" && c->arg_size() == 1 && L(c->getArgOperand(0)).any())
+            return true;
+    return false;
+  };
+  bool tape = (cur->tape || (inTapeRegion(CB) && !quantumId())) && !G->isDeclaration() && !hostM(*G);
   // cq-1c5j: the second run takes the first run's final key of this call at once, when it covers what the
   // actuals give now (lanes only rise during the fixed point).
   if (!calleeMemo.empty()) {
