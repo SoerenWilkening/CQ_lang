@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+import cqtest  # noqa: E402
 PROBES = Path(__file__).parent / "probes"
 # entry -> forward templates expected (cq_template_* calls that are not _unc, rule 6 inverses included)
 ENTRIES = {
@@ -55,51 +57,75 @@ def body(module: str, fn: str) -> str:
     return m.group(0) if m else ""
 
 
+def lower(a, probe: str, out: Path):
+    """cq-lower and cq-verify of one probe into `out`: the lowered text, or None after a FAIL line."""
+    src = PROBES / probe
+    lowered = out / (probe.split(".")[0] + ".lowered.ll")
+    r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(src), "-o",
+                        str(lowered)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"FAIL cq-lower {probe}: " + r.stderr.strip())
+        return None
+    v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
+                        str(lowered)], capture_output=True, text=True)
+    if v.returncode != 0:
+        print(f"FAIL cq-verify {probe}: " + v.stderr.strip())
+        return None
+    return lowered
+
+
+def check(probe: str, lowered: Path, e: str, want) -> int:
+    src = PROBES / probe
+    b = body(lowered.read_text(), e)
+    why = []
+    if not b:
+        why.append("no lowered body")
+    if SURFACE.search(b):
+        why.append("a CQ.h surface call is left")
+    got = len(FWD.findall(b))
+    if want is not None and got != want:
+        why.append(f"{got} forward templates, expected {want}")
+    c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
+                        "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
+    if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+        why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
+    print(("FAIL " if why else "ok   ") + e + ("" if not why else ": " + "; ".join(why)))
+    return int(bool(why))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
     ap.add_argument("--entry", action="append", help="check only these entries")
+    cqtest.add_args(ap)
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "aggr" / "out"
     out.mkdir(parents=True, exist_ok=True)
-    failures = 0
+    done = {}
+
+    def low(probe, d):
+        if (probe, d) not in done:
+            done[(probe, d)] = lower(a, probe, d)
+        return done[(probe, d)]
+
+    def unit(probe, e, want, k):
+        lw = low(probe, cqtest.unit_out(a, out, k))
+        return 1 if lw is None else check(probe, lw, e, want)
+
+    # one unit per entry (a ctest test each: cq_add_unit_tests); the rest: each probe lowers and verifies
+    units = []
     for probe, entries in ENTRIES.items():
-        src = PROBES / probe
         if entries is None:
-            entries = {m: None for m in re.findall(r"^define [^@]*@(\w+)\(", src.read_text(), re.M)}
-        lowered = out / (probe.split(".")[0] + ".lowered.ll")
-        r = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-lower", "-S", str(src), "-o",
-                            str(lowered)], capture_output=True, text=True)
-        if r.returncode != 0:
-            print(f"FAIL cq-lower {probe}: " + r.stderr.strip())
-            failures += 1
-            continue
-        v = subprocess.run([a.opt, f"-load-pass-plugin={a.plugin}", "-passes=cq-verify", "-disable-output",
-                            str(lowered)], capture_output=True, text=True)
-        if v.returncode != 0:
-            print(f"FAIL cq-verify {probe}: " + v.stderr.strip())
-            failures += 1
-            continue
-        text = lowered.read_text()
+            entries = {m: None for m in re.findall(r"^define [^@]*@(\w+)\(", (PROBES / probe).read_text(), re.M)}
         for e, want in entries.items():
             if a.entry and e not in a.entry:
                 continue
-            b = body(text, e)
-            why = []
-            if not b:
-                why.append("no lowered body")
-            if SURFACE.search(b):
-                why.append("a CQ.h surface call is left")
-            got = len(FWD.findall(b))
-            if want is not None and got != want:
-                why.append(f"{got} forward templates, expected {want}")
-            c = subprocess.run([sys.executable, "-m", "cqcheck", "user", "--o1", str(src), "--lowered", str(lowered),
-                                "--entry", e], capture_output=True, text=True, cwd=ROOT / "checker")
-            if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                why.append("§6 against the C program: " + ((c.stdout + c.stderr).strip().splitlines() or ["?"])[-1])
-            print(("FAIL " if why else "ok   ") + e + ("" if not why else ": " + "; ".join(why)))
-            failures += bool(why)
+            k = f"{probe.split('.')[0]}:{e}"
+            units.append((k, lambda probe=probe, e=e, want=want, k=k: unit(probe, e, want, k)))
+    failures = cqtest.run(a, units, lambda: sum(low(p, out) is None for p in ENTRIES))
+    if a.list:
+        return 0
     print("FAILED" if failures else "ok")
     return 1 if failures else 0
 

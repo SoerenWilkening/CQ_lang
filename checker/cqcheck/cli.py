@@ -9,7 +9,7 @@
       diff); --full for the default-mode samples and the diff. -j N examples at a time.
   selftest, baseline      chk-selftest (mutants.selftest(), mutants.baseline())
   progress                tests/progress.tsv: rule, witnesses, passing, failing
-  user --o1 X --lowered Y --entry FN [--samples N] [--light] [--tape-clean]
+  user --o1 X --lowered Y --entry FN [--samples N] [--light] [--tape-clean] [--args V,V,...]...
                           usercheck (user.main(o1, lowered, entry, samples)); --tape-clean: a tape region
                           rail not 0 at exit fails (user.tape_clean). A verdict whose inputs are unchanged is
                           replayed from the verdict cache (verdictcache; CQCHECK_NO_VERDICT_CACHE=1 disables it)
@@ -182,9 +182,27 @@ def cmd_baseline(a) -> int:
     return mutants.baseline()
 
 
+def test_light() -> bool:
+    """Under ctest (CMake sets CQ_TEST_LIGHT=1 on every test; owner: the check is a smoke test, always light), unless
+    CQ_TEST_FULL=1 opts into full sampling."""
+    return os.environ.get("CQ_TEST_LIGHT") == "1" and os.environ.get("CQ_TEST_FULL") != "1"
+
+
 def cmd_user(a) -> int:
     from cqcheck import user, verdictcache
-    return verdictcache.cached("user", {"entry": a.entry, "samples": a.samples, "light": a.light, "tape_clean": a.tape_clean},
+    if test_light():
+        # ctest's light default: CQ_QUICK's sample counts, and --light unless the caller chose a --samples subset
+        os.environ.setdefault("CQ_QUICK", "1")
+        a.light = a.light or a.samples is None
+    if a.args:
+        from cqcheck import sampling
+        for s in a.args:
+            vals, _, subs = s.partition(";")
+            sampling.EXTRA_ARGS.append(([int(v, 0) for v in vals.split(",") if v],
+                                        {k: [int(v, 0) for v in vs.split("/")]
+                                         for k, _, vs in (x.partition("=") for x in subs.split(";") if x)}))
+    return verdictcache.cached("user", {"entry": a.entry, "samples": a.samples, "light": a.light, "tape_clean": a.tape_clean,
+                                        "args": a.args},
                                {"o1": a.o1, "lowered": a.lowered},
                                lambda: user.main(a.o1, a.lowered, a.entry, a.samples, a.light, a.tape_clean))
 
@@ -218,6 +236,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     user.add_argument("--tape-clean", action="store_true",
                       help="FAIL when a tape region rail (cq_tape_begin/end, role tape_keep) is not 0 at exit on some "
                            "sample (CR rule 17 Memory); without it the report's tape-clean line only reports")
+    user.add_argument("--args", action="append", metavar="V,V,...[;SITE=V/V...]...",
+                      help="a targeted input: the classical scalar arguments' values (ints, bit patterns for fp) in "
+                           "order, added to the seeded classical set when inside the C program's domain; with "
+                           "SITE=V/V (a cq_theta site key, one value per reach) also that substitution sample on them "
+                           "(repeatable)")
     a = p.parse_args(argv)
     from cqcheck import tmpdirs
     tmpdirs.sweep()   # cq-3fjt: run directories of killed checker processes

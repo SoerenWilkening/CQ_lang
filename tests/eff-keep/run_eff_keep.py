@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+import cqtest  # noqa: E402
 PROBES = Path(__file__).parent / "probes"
 CHECKED = {"kept_store_undo.O1.ll": ["main"],
            "keep.O1.ll": ["ka_store", "ka_xor", "kb_stores", "kb_merge", "kc_overtaken", "kd_callee", "ke_loop",
@@ -144,15 +146,70 @@ def user(o1: Path, lowered: Path, entry: str, *flags: str):
                            "--entry", entry, *flags], capture_output=True, text=True, cwd=ROOT / "checker")
 
 
+def sec6_entry(a, name: str, e: str, out: Path) -> int:
+    """The §6 runs of one entry (cqcheck user --tape-clean; RESTORED's report), on its probe lowered into `out`."""
+    probe, lowered = PROBES / name, out / name.replace(".O1.ll", ".lowered.ll")
+    r = lower(a, probe, lowered)
+    if r.returncode != 0:
+        print(f"FAIL cq-lower {name}: " + r.stderr.strip())
+        return 1
+    why = []
+    if e in SIX or a.check_all:
+        c = user(probe, lowered, e, "--tape-clean")
+        if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
+            why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
+    if e in RESTORED:
+        said = (lambda c: c.stdout + c.stderr)(user(probe, lowered, e, "--tape-clean"))
+        diffs = [l for l in said.splitlines() if " differs at " in l]
+        if "every one reads 0 at exit on every sample" not in said or not diffs or not all(re.search(RESTORED[e], l) for l in diffs):
+            why.append("not restored with a clean tape: " + said.strip()[-2000:])
+    print(f"{'ok' if not why else 'FAIL':4} {e} §6" + "".join("\n     " + x for x in why))
+    return int(bool(why))
+
+
+def mutant(a, k: int, out: Path) -> int:
+    """MUTANTS[k] of kh_init, rejected by §6 through the memory output."""
+    lowered = out / "keep.lowered.ll"
+    r = lower(a, PROBES / "keep.O1.ll", lowered)
+    if r.returncode != 0:
+        print("FAIL cq-lower keep.O1.ll: " + r.stderr.strip())
+        return 1
+    text = lowered.read_text()
+    b = body(text, "kh_init")
+    what, old, new = MUTANTS[k]
+    m = out / f"keep.mutant{k}.lowered.ll"
+    m.write_text(text.replace(b, b.replace(old, new)))
+    c = user(PROBES / "keep.O1.ll", m, "kh_init")
+    said = c.stdout + c.stderr
+    ok = b.count(old) == 1 and c.returncode != 0 and "FAIL" in said and "memory output cell differs" in said
+    print(f"{'ok' if ok else 'FAIL':4} mutant kh_init: {what}: rejected" + ("" if ok else "\n     " + said[-2000:]))
+    return int(not ok)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plugin", required=True)
-    ap.add_argument("--opt", required=True)
+    ap.add_argument("--plugin", required="--list" not in sys.argv)
+    ap.add_argument("--opt", required="--list" not in sys.argv)
+    cqtest.add_args(ap)
     ap.add_argument("--no-check", action="store_true", help="skip the §6 run (cqcheck user per entry of SIX)")
     ap.add_argument("--check-all", action="store_true", help="the §6 run on every entry, kg_result included")
     a = ap.parse_args()
     out = ROOT / "build" / "tests" / "eff-keep" / "out"
     out.mkdir(parents=True, exist_ok=True)
+    # the §6 runs are units (a ctest test each: cq_add_unit_tests); the rest is the structural checks (structural)
+    units = [] if a.no_check else (
+        [(e, lambda name=name, e=e: sec6_entry(a, name, e, cqtest.unit_out(a, out, e)))
+         for name, es in CHECKED.items() for e in es if e in SIX or e in RESTORED or a.check_all]
+        + [(f"mutant{k}", lambda k=k: mutant(a, k, cqtest.unit_out(a, out, f"mutant{k}"))) for k in range(len(MUTANTS))])
+    failures = cqtest.run(a, units, lambda: structural(a, out))
+    if a.list:
+        return 0
+    print("FAIL" if failures else "ok", f"({failures} failing)")
+    return 1 if failures else 0
+
+
+def structural(a, out: Path) -> int:
+    """Each entry's markers and leftovers, each keep clone's, and SHAPES, on the probes lowered into `out`."""
     failures = 0
     texts = {}
     for name, entries in CHECKED.items():
@@ -183,38 +240,18 @@ def main() -> int:
                 if b.count(f"@cqrt_keep_{kind}(") != s.count(f"@__cq_tape_{kind}("):
                     why.append(f"the cqrt_keep_{kind} calls are not the entry's markers")
             why += leftovers(b, regions(b), text)
-            if not a.no_check and (e in SIX or a.check_all):
-                c = user(probe, lowered, e, "--tape-clean")
-                if c.returncode != 0 or "PASS" not in c.stdout + c.stderr:
-                    why.append("cqcheck user: " + (c.stdout + c.stderr).strip()[-2000:])
-            if not a.no_check and e in RESTORED:
-                said = (lambda c: c.stdout + c.stderr)(user(probe, lowered, e, "--tape-clean"))
-                diffs = [l for l in said.splitlines() if " differs at " in l]
-                if "every one reads 0 at exit on every sample" not in said or not diffs or not all(re.search(RESTORED[e], l) for l in diffs):
-                    why.append("not restored with a clean tape: " + said.strip()[-2000:])
             failures += bool(why)
             print(f"{'ok' if not why else 'FAIL':4} {e}" + "".join("\n     " + x for x in why))
         for fn in re.findall(r"^define [^\n]*@(__cq_q_\w+_keep(?:_ctl)?)\(", text, re.M):
             why = leftovers(body(text, fn), body(text, fn))
             failures += bool(why)
             print(f"{'ok' if not why else 'FAIL':4} {fn}" + "".join("\n     " + x for x in why))
-    if not a.no_check and "keep.O1.ll" in texts:
-        text, b = texts["keep.O1.ll"], body(texts["keep.O1.ll"], "kh_init")
-        for k, (what, old, new) in enumerate(MUTANTS):
-            mutant = out / f"keep.mutant{k}.lowered.ll"
-            mutant.write_text(text.replace(b, b.replace(old, new)))
-            c = user(PROBES / "keep.O1.ll", mutant, "kh_init")
-            said = c.stdout + c.stderr
-            ok = b.count(old) == 1 and c.returncode != 0 and "FAIL" in said and "memory output cell differs" in said
-            failures += not ok
-            print(f"{'ok' if ok else 'FAIL':4} mutant kh_init: {what}: rejected" + ("" if ok else "\n     " + said[-2000:]))
     allText = "\n".join(texts.values())
     for fn, pat, what in SHAPES:
         ok = bool(re.search(pat, body(allText, fn)))
         failures += not ok
         print(f"{'ok' if ok else 'FAIL':4} {fn}: {what}")
-    print("FAIL" if failures else "ok", f"({failures} failing)")
-    return 1 if failures else 0
+    return failures
 
 
 if __name__ == "__main__":

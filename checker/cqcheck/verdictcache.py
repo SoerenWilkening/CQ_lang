@@ -32,7 +32,8 @@ OFF_ENV = "CQCHECK_NO_VERDICT_CACHE"
 VERSION = "verdict-1"
 REPO = Path(__file__).resolve().parents[2]
 # environment variables that only say where caches live or switch this cache: no verdict depends on them
-_ENV_IGNORED = {OFF_ENV, "CQE_CACHE", "CQ_SAMPLES_CACHE", "CQ_TOOL_CACHE", "CQCHECK_CACHE_DAYS", "CQ_TEST_FULL"}
+_ENV_IGNORED = {OFF_ENV, "CQE_CACHE", "CQ_SAMPLES_CACHE", "CQ_TOOL_CACHE", "CQCHECK_CACHE_DAYS", "CQ_TEST_FULL",
+                "CQ_TEST_LIGHT"}   # the test switches: cli.cmd_user turns them into the parsed light flag and CQ_QUICK
 _LLVM_TOOLS = ("clang", "clang++", "opt", "llvm-link", "llvm-as", "llvm-config", "llvm-nm", "llc")
 
 UNCACHEABLE: List[str] = []   # why this process's verdict must not be stored (a timeout, a runner crash)
