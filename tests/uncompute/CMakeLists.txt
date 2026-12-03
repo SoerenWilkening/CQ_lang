@@ -38,7 +38,6 @@ foreach(entry ${CQ_UNC_FATAL})
 endforeach()
 
 # Probes through the real cq-lower plugin (cq-lshe): run_probes.py's CASES.
-add_test(NAME uncompute.probes
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
-          --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT}
-  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+cq_add_unit_tests(uncompute.probes ${CMAKE_CURRENT_SOURCE_DIR}/run_probes.py
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/probes/*.ll
+  ARGS --plugin $<TARGET_FILE:CQLower> --opt ${CQ_OPT})
