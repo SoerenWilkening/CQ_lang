@@ -3099,8 +3099,10 @@ static void iv_run(const iv_op *op) {
     }
     /* CR rule 17 Memory (an in-place form inverts exactly; cq-8dhs6): a bus swap the replay reaches first on a template's
      * rail (the form's second swap, its rail freed after it, never un-computed) is where that rail lives from; the
-     * template that made it replays as its uncompute, after this swap, under the zero rule. */
-    if (!strncmp(sym, "cqrt_qram_swap_", 15) && nargs > 0) {
+     * template that made it replays as its uncompute, after this swap, under the zero rule. The same for a copy the
+     * replay reaches first into a template's rail: CR rule 5 Call result, a rule-6 image a no-twin _keep clone swapped
+     * into its tape rail (copy(r, t); copy(t, r); free(r)) is swapped back before what made it is undone. */
+    if ((!strncmp(sym, "cqrt_qram_swap_", 15) || !strncmp(sym, "cqrt_copy_", 10)) && nargs > 0) {
       int32_t h;
       memcpy(&h, buf[nargs - 1], 4);
       if (iv_pend_take(h))
