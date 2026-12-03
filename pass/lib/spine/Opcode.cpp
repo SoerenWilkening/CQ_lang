@@ -962,6 +962,9 @@ bool cleanable(LoweringContext &ctx, Value *y) {
   const Operand yo = ctx.operand(y);
   if (isa<ExtractValueInst>(yo.v))
     return false;
+  // Rule 5 Tape region: a tape rail stays for the shot (a `_keep` clone's result, a load copy made in a region).
+  if (yo.handle && ctx.unc().tapeRail(yo.v))
+    return false;
   // A handle that is a classical merge of rails in the new IR (a lane or field of a classical select or
   // phi over handles, cq-oa67) aliases its arms, as the select itself does.
   if (isa<SelectInst>(yo.v) || isa<PHINode>(yo.v))
@@ -2455,7 +2458,10 @@ bool regionInPlace(LoweringContext &ctx, BinaryOperator &I) {
     // garbage keeps its _unc instead of staying as a kept rail entangled with what the region read.
     // shortcut: add/sub of such garbage, and an update a rolled loop of the region carries (cq-ng1no, ilr_i1), stay in
     // place and kept; upgrade when a program needs them.
-    if (opc == Instruction::Xor && !inLoop && ctx.unc().liveRole(ctx.unc().idOf(h)) == Role::Garbage)
+    // Garbage computed from a tape rail is no such garbage: the region's run on the tape changes that rail, so the _unc
+    // after the end would not clean it (`size ^= gen()` after `size = gen()` on the same tape): the xor is the gate.
+    if (opc == Instruction::Xor && !inLoop && ctx.unc().liveRole(ctx.unc().idOf(h)) == Role::Garbage &&
+        !ctx.unc().readsTapeRail(h))
       continue;
     // The values the rail holds now (the old value), and their readers after the gate inside the region.
     SmallVector<const Value *, 4> aliases;

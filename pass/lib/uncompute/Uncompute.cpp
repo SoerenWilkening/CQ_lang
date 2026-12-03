@@ -4707,6 +4707,42 @@ bool Uncompute::railDependsOn(const Value *from, const Value *y) const {
   return false;
 }
 
+bool Uncompute::tapeRail(const Value *h) const {
+  auto hi = impl->byHandle.find(h);
+  if (hi != impl->byHandle.end() && impl->rails[hi->second].role == Role::Tape)
+    return true;
+  // A load copy or a clone result made in a tape region: the tape's rail (keepLoads, keepCallResult, a `_keep` clone).
+  auto *c = dyn_cast_or_null<CallInst>(h);
+  if (!c || !c->getCalledFunction() || !inLoweredTape(c))
+    return false;
+  StringRef n = c->getCalledFunction()->getName();
+  return n.starts_with("cqrt_qram_load_") || n.starts_with("cqrt_keep_") || n.starts_with("__cq_q_");
+}
+
+bool Uncompute::readsTapeRail(const Value *from) const {
+  const Impl &I = *impl;
+  auto fi = I.byHandle.find(from);
+  if (fi == I.byHandle.end())
+    return false;
+  DenseSet<RailId> seen;
+  SmallVector<RailId, 16> work{fi->second};
+  while (!work.empty()) {
+    RailId r = work.pop_back_val();
+    if (!seen.insert(r).second)
+      continue;
+    const Impl::Rail &x = I.rails[r];
+    if (tapeRail(x.handle))
+      return true;
+    work.append(x.arms.begin(), x.arms.end());
+    auto addReads = [&](unsigned rec) { work.append(I.info[rec].reads.begin(), I.info[rec].reads.end()); };
+    if (x.creator != kNone)
+      addReads(x.creator);
+    for (unsigned w : x.writes)
+      addReads(w);
+  }
+  return false;
+}
+
 void Uncompute::setRole(RailId r, Role role) {
   impl->syncPhiHits();   // cq-igqp
   Impl &I = *impl;

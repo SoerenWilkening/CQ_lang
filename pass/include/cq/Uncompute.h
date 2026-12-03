@@ -104,6 +104,11 @@ public:
   // Does the rail `from` hold a function of the rail `y`, through its records (control rails included), its in-place
   // writes and a merge's arms? false when either is no recorded rail.
   bool railDependsOn(const llvm::Value *from, const llvm::Value *y) const;
+  // Does the rail `from` hold a function of a tape rail (a load copy or clone result made in a tape region, a Role::Tape
+  // rail), through the same links? A later run on that tape changes the rail, so `from`'s _unc no longer cleans it.
+  bool readsTapeRail(const llvm::Value *from) const;
+  // Is the handle such a tape rail itself? A later run on the tape takes it again: it stays for the shot (rule 5).
+  bool tapeRail(const llvm::Value *h) const;
   // U7 (cq-g1ty, CR rule 7; 129): the role of a rail not yet uncomputed or freed anywhere, else nullopt.
   std::optional<Role> liveRole(RailId) const;
   // Is the rail, or an arm of the merge it is, an exit rail of a deferred item (recordDeferred)? Its reverse must still

@@ -35,7 +35,8 @@ CHECKED = {"kept_store_undo.O1.ll": ["main"],
                           "ke_addr", "kf_mem", "kh_init", "kg_result", "kh_loadstore", "ki_paths", "kj_addrload", "kk_classloop",
                           "kl_rec", "km_merge", "kn_notwin", "ko_loopcall", "kp_memmove", "kq_reg", "kr_image"],
            "walk.O1.ll": ["w_fwd_undo", "w_fwd", "w_two_tapes", "w_nested"],
-           "repoint.O1.ll": ["rp_undo", "rp_ctl_off", "rp_control", "rp_control_flip"]}
+           "repoint.O1.ll": ["rp_undo", "rp_ctl_off", "rp_control", "rp_control_flip"],
+           "gen_result.O1.ll": ["g_res"]}
 # every checked entry but w_fwd (forward only: its tape is not clean, by design), kr_image (cq-5qbx7, a checker gap) and
 # rp_control_flip (cq-4to9o, a C-oracle gap: checked by RESTORED instead)
 SIX = {e for es in CHECKED.values() for e in es} - {"w_fwd", "kr_image", "rp_control_flip"}
