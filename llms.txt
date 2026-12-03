@@ -55,7 +55,8 @@ the result back:
   the adjoint of the forward run's circuit, so conditions and pointers computed inside the region may come
   from cells it overwrites (`st = &newSt`); a condition computed outside the region must be unchanged at the
   undo, and the cells the region read must be as it left them; run a tape forward before its inverse (an
-  inverse run through a pointer with no forward run aborts); the undo cleans the branches where both runs ran
+  inverse run through a pointer with no forward run aborts); a forward run must find the tape at |0> where it
+  acts (do, undo, do on one tape is fine; do, do on one tape is not); the undo cleans the branches where both runs ran
   under the same condition. Outside a tape region an overwriting store keeps a record qubit, as before.
   Indirect calls and separately lowered library functions inside a region do not use the tape.
 - `if` on a quantum condition runs both arms; phases, rotations and stores are controlled by it.

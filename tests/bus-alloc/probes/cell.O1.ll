@@ -5,6 +5,10 @@ target triple = "x86_64-apple-macosx16.0.0"
 
 @TH = internal unnamed_addr constant [4 x double] [double 3.000000e-01, double 5.000000e-01, double 0x3FE6666666666666, double 9.000000e-01], align 16
 @G = local_unnamed_addr global [2 x i8] zeroinitializer, align 1
+@GA = global i32 0, align 4
+@GB = global i32 0, align 4
+@P = local_unnamed_addr global [2 x ptr] zeroinitializer, align 16
+@L = local_unnamed_addr global [2 x i64] zeroinitializer, align 16
 
 ; Function Attrs: nounwind ssp uwtable
 define i32 @ce_inplace(i32 noundef %0) local_unnamed_addr #0 {
@@ -410,6 +414,26 @@ define internal fastcc noundef zeroext i1 @rd(ptr nocapture noundef readonly %0,
   ret i1 %10
 }
 
+; Function Attrs: nounwind ssp uwtable
+define i32 @ce_data(i32 noundef %0) local_unnamed_addr #0 {
+  %2 = and i32 %0, 1
+  %3 = icmp ne i32 %2, 0
+  %4 = tail call zeroext i1 @cq_theta_i1(i1 noundef zeroext %3, double noundef 5.000000e-01) #7
+  %5 = select i1 %4, ptr @GA, ptr @GB
+  store ptr %5, ptr getelementptr inbounds (i8, ptr @P, i64 8), align 8, !tbaa !28
+  %6 = select i1 %4, i64 8, i64 7
+  store i64 %6, ptr getelementptr inbounds (i8, ptr @L, i64 8), align 8, !tbaa !30
+  %7 = tail call zeroext i1 @cq_measure_i1(i1 noundef zeroext %4) #6
+  %8 = zext i1 %7 to i32
+  %9 = load i64, ptr getelementptr inbounds (i8, ptr @L, i64 8), align 8, !tbaa !30
+  %10 = tail call i64 @cq_measure_sl(i64 noundef %9) #6
+  %11 = trunc i64 %10 to i32
+  %12 = add nsw i32 %11, %8
+  ret i32 %12
+}
+
+declare i64 @cq_measure_sl(i64 noundef) local_unnamed_addr #2
+
 attributes #0 = { nounwind ssp uwtable "frame-pointer"="all" "min-legal-vector-width"="0" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
 attributes #1 = { mustprogress nocallback nofree nosync nounwind willreturn memory(argmem: readwrite) }
 attributes #2 = { "frame-pointer"="all" "no-trapping-math"="true" "stack-protector-buffer-size"="8" "target-cpu"="penryn" "target-features"="+cmov,+cx16,+cx8,+fxsr,+mmx,+sahf,+sse,+sse2,+sse3,+sse4.1,+ssse3,+x87" "tune-cpu"="generic" }
@@ -445,9 +469,13 @@ attributes #8 = { noduplicate nounwind }
 !19 = !{!"int", !8, i64 0}
 !20 = distinct !{!20, !15, !16}
 !21 = distinct !{!21, !15, !16}
-!22 = !{i64 2148349399}
-!23 = !{i64 2148350484}
+!22 = !{i64 2148350370}
+!23 = !{i64 2148351455}
 !24 = distinct !{!24, !15, !16}
 !25 = distinct !{!25, !15, !16}
 !26 = distinct !{!26, !15, !16}
 !27 = distinct !{!27, !15, !16}
+!28 = !{!29, !29, i64 0}
+!29 = !{!"any pointer", !8, i64 0}
+!30 = !{!31, !31, i64 0}
+!31 = !{!"long", !8, i64 0}

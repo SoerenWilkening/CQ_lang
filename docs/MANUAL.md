@@ -122,6 +122,8 @@ returns every record to |0⟩. The rules you must respect:
   no check reports it.
 - **Do before undo.** An inverted run that reaches memory through a pointer aborts the program when no
   forward run on that tape came first.
+- **A forward run must find the tape at |0⟩ where it acts**: do, undo, do on one tape is fine; do, do
+  on one tape is not.
 - **`R` then `cq_invert(R)` cleans on the branches where both ran under the same control.** A branch on
   which only one of them ran keeps that run's records.
 - **Outside a tape region nothing changes**: a store there is kept as always.

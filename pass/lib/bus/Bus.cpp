@@ -373,9 +373,8 @@ bool storesData(const Value *V) {
   return true;
 }
 
-void announceData(LoweringContext &ctx, Operand addr, Value *rail) {
-  if (addr.handle)
-    ctx.B().CreateCall(abi::declareHost(ctx.M, abi::Host::Data), {rail});
+void announceData(LoweringContext &ctx, Value *rail) {
+  ctx.B().CreateCall(abi::declareHost(ctx.M, abi::Host::Data), {rail});
 }
 
 void emitKeptStore(LoweringContext &ctx, Type *T, Operand addr, Operand value, bool data) {
@@ -413,8 +412,9 @@ void emitKeptStore(LoweringContext &ctx, Type *T, Operand addr, Operand value, b
   if (c)
     args.push_back(c);
   args.append({m, addr.v, v});
-  if (data)
-    announceData(ctx, addr, v);
+  // cq-q4ykp: at a classical address too, but not a classical value's seed: the backend derives it as data by its value
+  if (data && (addr.handle || value.handle))
+    announceData(ctx, v);
   abi::CoreSpec x{abi::Core::NotI1, RailType{Kind::Int, 1}};
   if (neg)
     ctx.emitCore(x, {neg});
@@ -475,8 +475,8 @@ void emitKeptStoreUnder(LoweringContext &ctx, Type *T, Operand addr, Operand val
   if (c)
     args.push_back(c);
   args.append({m, addr.v, v});
-  if (data)
-    announceData(ctx, addr, v);
+  if (data && (addr.handle || value.handle))   // cq-q4ykp, as emitKeptStore
+    announceData(ctx, v);
   abi::CoreSpec x{abi::Core::NotI1, RailType{Kind::Int, 1}};
   if (neg)
     ctx.emitCore(x, {c});
