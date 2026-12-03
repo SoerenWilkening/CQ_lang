@@ -669,8 +669,16 @@ void Region::reverse(IRBuilder<> &BX, BasicBlock *X, unsigned seedScope, bool gu
     DenseMap<Value *, Value *> popped;
     {
       IRBuilder<> P(R[i], R[i]->begin());
-      for (unsigned k = needs.size(); k-- > 0;)
+      for (unsigned k = needs.size(); k-- > 0;) {
         popped[needs[k]] = popValue(P, pop, needs[k]->getType(), M.getDataLayout());
+        // cq.pushed pairs a pushed rail with its pops: keepLoads makes a load copy in a tape region a tape rail, popped too.
+        if (auto *pc = dyn_cast<CallInst>(popped[needs[k]]); pc && isa<CallInst>(needs[k])) {
+          auto *d = cast<Instruction>(needs[k]);
+          if (!d->getMetadata("cq.pushed"))
+            d->setMetadata("cq.pushed", MDNode::getDistinct(C, {}));
+          pc->setMetadata("cq.pushed", d->getMetadata("cq.pushed"));
+        }
+      }
     }
     for (Instruction *I : mirror)
       for (Use &u : I->operands())
