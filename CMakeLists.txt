@@ -105,12 +105,17 @@ function(cq_add_unit_tests suite script)
   string(STRIP "${keys}" keys)
   string(REPLACE "\n" ";" keys "${keys}")
   set(env "CQCHECK_JOBS=1;CQ_TEST_LIGHT=1" ${U_ENV})
+  # a pass is replayed while nothing it reads changed (tests/cqcached.py: the checker, pass/, the built plugin, every
+  # file's stat under tests/ and driver/, the spec pins, the toolchain)
+  set(cached ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/cqcached.py --stat-dir ${CMAKE_SOURCE_DIR}/tests
+      --stat-dir ${CMAKE_SOURCE_DIR}/driver --plugin $<TARGET_FILE:CQLower> --)
   foreach(k ${keys})
-    add_test(NAME ${suite}.${k} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --unit ${k}
+    add_test(NAME ${suite}.${k} COMMAND ${cached} ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --unit ${k}
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     set_tests_properties(${suite}.${k} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
   endforeach()
-  add_test(NAME ${suite} COMMAND ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --rest WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  add_test(NAME ${suite} COMMAND ${cached} ${Python3_EXECUTABLE} ${script} ${U_ARGS} ${U_LIST_ARGS} --rest
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   set_tests_properties(${suite} PROPERTIES ENVIRONMENT "${env}" LABELS "sec6;${suite}")
 endfunction()
 
