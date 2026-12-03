@@ -56,3 +56,26 @@ __attribute__((noinline)) int tid_run(int k) {
     return cq_measure(size);
 }
 int g_tid(void) { return tid_run(2); }
+
+/* g_loop: a rolled loop in the generator's `_keep` clone loads at a quantum address, and the loop-carried acc reads the
+ * load copy, so the copy is pushed for the reverse loop (rule 6). That copy is a tape rail (CR rule 5 Tape region,
+ * Load: it stays, on every path): the reverse loop un-copies the popped handle and must not free it (the Algorithms
+ * chess walk: Position::legal's _keep_ctl clone, "cqrt_free of a tape rail"). */
+unsigned char wt[8] = {1, 2, 3, 4, 5, 6, 7, 0};
+int nscan = 3;
+__attribute__((noinline)) int scan(unsigned char *b) {
+    int acc = 0;
+    for (int i = 0; i < nscan; i++) acc = (acc & 1) ? acc + wt[(*b + i) & 7] : acc ^ wt[(*b + i) & 7];
+    return acc;
+}
+int g_loop(void) {
+    bool c = 0, b0 = 0, b1 = 0;
+    cq_theta(&c, 1.0);
+    cq_theta(&b0, 1.0);
+    cq_theta(&b1, 1.0);
+    unsigned char b = (unsigned char)(b0 + 2 * b1);
+    int size = 0;
+    if (c) { cq_tape_begin(1); size ^= scan(&b); cq_tape_end(); }
+    if (c) { cq_invert_begin(); cq_tape_begin(1); size ^= scan(&b); cq_tape_end(); cq_invert_end(); }
+    return cq_measure(size);
+}

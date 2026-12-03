@@ -5760,6 +5760,20 @@ void keepLoads(Module &M) {
       if (old->use_empty())
         old->eraseFromParent();
     }
+    // A rail a rolled loop pushed and its reverse loop pops (Rolled's cq.pushed): node -> the pops, and each pushed rail's node.
+    DenseMap<MDNode *, SmallVector<CallInst *, 2>> popsOf;
+    DenseMap<const Instruction *, MDNode *> pushedAs;
+    for (Instruction &I : instructions(F))
+      if (MDNode *n = I.getMetadata("cq.pushed")) {
+        auto *c = cast<CallInst>(&I);
+        std::optional<abi::CoreSpec> s = c->getCalledFunction() ? abi::parseCore(c->getCalledFunction()->getName())
+                                                                : std::nullopt;
+        if (s && s->op == abi::Core::Pop)
+          popsOf[n].push_back(c);
+        else
+          pushedAs[c] = n;
+        I.setMetadata("cq.pushed", nullptr);
+      }
     SmallPtrSet<const Instruction *, 32> in;
     bool all = inKeepClone(F);
     if (!all)
@@ -5792,9 +5806,13 @@ void keepLoads(Module &M) {
       h->takeName(c);
       c->replaceAllUsesWith(h);
       SmallVector<CallInst *, 2> frees;
-      for (User *u : h->users())
-        if (auto *fr = dyn_cast<CallInst>(u); fr && fr->getCalledFunction() && fr->getCalledFunction()->getName() == "cqrt_free")
-          frees.push_back(fr);
+      SmallVector<Value *, 2> rails{h};   // the copy, and its pops in a reverse loop (the same tape rail)
+      if (MDNode *n = pushedAs.lookup(c))
+        rails.append(popsOf[n].begin(), popsOf[n].end());
+      for (Value *r : rails)
+        for (User *u : r->users())
+          if (auto *fr = dyn_cast<CallInst>(u); fr && fr->getCalledFunction() && fr->getCalledFunction()->getName() == "cqrt_free")
+            frees.push_back(fr);
       for (CallInst *fr : frees)
         fr->eraseFromParent();   // a tape rail is never freed
       Function *old = c->getCalledFunction();
