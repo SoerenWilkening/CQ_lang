@@ -53,3 +53,20 @@ unsigned ip_bare(_Bool q0, double th, unsigned char r0, double ph, unsigned n) {
   }
   return cq_measure(rem);
 }
+
+/* sou_after (cq-ou3wl): ip_bare's loop in a cq_invert region with u = rem - W[i] also read after the select (a phase).
+ * The select is u + (q ? 0 : W[i]) all the same; the reader after its gate reads a copy of u taken before it, cleaned in
+ * the trip (CR rule 17 Registers): two gates on the register's rail, reversed by the region. */
+unsigned sou_after(_Bool q0, double th, unsigned char r0, double ph, unsigned n) {
+  _Bool q = q0; cq_theta(&q, th);
+  unsigned char rem = r0; cq_theta(&rem, ph);
+  cq_invert_begin();
+  for (unsigned i = 0; i < (n & 3); i++) {
+    unsigned char u = rem - W[i];
+    if ((u >> 7) & 1) cq_phi(0.25);
+    rem = q ? u : rem;
+    if (u & 1) cq_phi(0.5);
+  }
+  cq_invert_end();
+  return cq_measure(rem);
+}

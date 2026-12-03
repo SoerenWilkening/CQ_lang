@@ -1252,10 +1252,12 @@ public:
       };
       // f read by S and otherwise only before S (SPEC_ISSUES "CR rule 6, select of an update", cq-810fs: `u = rem - w`
       // read by a test, then `rem' = select x, u, rem`): those readers read a value made in the region (cq-ou1ff)
+      // cq-ou3wl (SPEC_ISSUES): also a reader later in S's block (the pass sinks S below it, Plugin.cpp selectOfUpdate)
       auto selArm = [&](Instruction *f, SelectInst *S) {
         return all_of(f->users(), [&](User *U) {
           auto *J = dyn_cast<Instruction>(U);
-          return J == S || (J && J != f && DT.dominates(J, S));
+          return J == S || (J && J != f && DT.dominates(J, S)) ||
+                 (J && !isa<PHINode>(J) && J->getParent() == S->getParent() && S->comesBefore(J));
         });
       };
       // `S` as rule 6's select of an update: {y's operand (1 or 2), RegKind, y's operand in f(y)}
